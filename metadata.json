@@ -1,0 +1,6 @@
+{
+  "name": "VarsityEdge",
+  "description": "Structured video lessons, realistic CBT mock examinations, live classes, and academic analytics for Nigerian JAMB UTME, WAEC, and NECO candidates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,444 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Private user account profile containing identity and role information.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["student", "instructor", "exam_manager", "admin", "super_admin"] },
+        "programmeInterest": { "type": "string", "maxLength": 80 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "targetScore": { "type": "number" },
+        "subscriptionPlan": { "type": "string", "maxLength": 80 },
+        "subscriptionStatus": { "type": "string", "enum": ["free", "active", "expired"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "subscriptionStatus", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Elevated role registry mapping UIDs to administrative privileges.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "exam_manager", "instructor"] },
+        "assignedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "assignedBy", "createdAt"]
+    },
+    "Instructor": {
+      "title": "Instructor",
+      "description": "Public-facing instructor profile without private PII.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "title": { "type": "string", "maxLength": 120 },
+        "specialty": { "type": "string", "maxLength": 120 },
+        "bio": { "type": "string", "maxLength": 1200 },
+        "credentials": { "type": "string", "maxLength": 240 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "subjectsCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "title", "specialty", "bio", "createdAt"]
+    },
+    "Programme": {
+      "title": "Programme",
+      "description": "Examination programme such as JAMB UTME, WAEC SSCE, or NECO.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 600 },
+        "isActive": { "type": "boolean" },
+        "orderIndex": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "description", "isActive", "orderIndex", "createdAt", "updatedAt"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Structured course under a Programme and Subject.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "programmeId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "instructorName": { "type": "string", "maxLength": 120 },
+        "thumbnailUrl": { "type": "string", "maxLength": 500 },
+        "level": { "type": "string", "enum": ["foundation", "intermediate", "intensive"] },
+        "lessonCount": { "type": "number" },
+        "totalDurationMinutes": { "type": "number" },
+        "requiredPlan": { "type": "string", "enum": ["free", "starter", "standard", "pro"] },
+        "isPublished": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "programmeId", "subject", "title", "description", "instructorName", "isPublished", "requiredPlan", "createdAt", "updatedAt"]
+    },
+    "Lesson": {
+      "title": "Lesson",
+      "description": "Video or reading lesson organized under Topic and Chapter within a Course.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "topicTitle": { "type": "string", "maxLength": 140 },
+        "chapterTitle": { "type": "string", "maxLength": 140 },
+        "title": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "learningObjectives": { "type": "array" },
+        "videoUrl": { "type": "string", "maxLength": 500 },
+        "durationSeconds": { "type": "number" },
+        "resourceTitle": { "type": "string", "maxLength": 160 },
+        "resourceUrl": { "type": "string", "maxLength": 500 },
+        "orderIndex": { "type": "number" },
+        "isFreePreview": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "topicTitle", "chapterTitle", "title", "durationSeconds", "orderIndex", "isPublished", "createdAt", "updatedAt"]
+    },
+    "LessonProgress": {
+      "title": "LessonProgress",
+      "description": "Per-student lesson playback position and completion state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 180, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lessonId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastPositionSeconds": { "type": "number" },
+        "durationSeconds": { "type": "number" },
+        "percentComplete": { "type": "number" },
+        "completed": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "courseId", "lessonId", "lastPositionSeconds", "durationSeconds", "percentComplete", "completed", "updatedAt"]
+    },
+    "Enrollment": {
+      "title": "Enrollment",
+      "description": "Student enrollment into a course.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 180, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "courseId", "createdAt"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "Student bookmark for a lesson, course, or study material.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 180, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemType": { "type": "string", "enum": ["lesson", "course", "exam", "material"] },
+        "itemId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "itemType", "itemId", "title", "createdAt"]
+    },
+    "SubscriptionPlan": {
+      "title": "SubscriptionPlan",
+      "description": "Configurable paid subscription package.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 100 },
+        "audience": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "priceNgn": { "type": "number" },
+        "durationDays": { "type": "number" },
+        "cbtAccess": { "type": "boolean" },
+        "mockAccess": { "type": "boolean" },
+        "liveClassAccess": { "type": "boolean" },
+        "materialAccess": { "type": "boolean" },
+        "aiTutorAccess": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "isPopular": { "type": "boolean" },
+        "orderIndex": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "priceNgn", "durationDays", "isActive", "orderIndex", "updatedAt"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Student subscription entitlement record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "planId": { "type": "string", "maxLength": 128 },
+        "planName": { "type": "string", "maxLength": 100 },
+        "amountNgn": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "active", "expired", "cancelled"] },
+        "paymentRef": { "type": "string", "maxLength": 160 },
+        "provider": { "type": "string", "maxLength": 40 },
+        "startsAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "planId", "planName", "amountNgn", "status", "paymentRef", "provider", "createdAt", "updatedAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Payment verification record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "planId": { "type": "string", "maxLength": 128 },
+        "planName": { "type": "string", "maxLength": 100 },
+        "amountNgn": { "type": "number" },
+        "reference": { "type": "string", "maxLength": 160 },
+        "provider": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["initialized", "verified", "failed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userEmail", "planId", "planName", "amountNgn", "reference", "provider", "status", "createdAt"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Admin-managed question bank item containing answer key and explanation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examBoard": { "type": "string", "enum": ["JAMB", "WAEC", "NECO", "OTHER"] },
+        "programmeId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "maxLength": 80 },
+        "topic": { "type": "string", "maxLength": 120 },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "stem": { "type": "string", "maxLength": 1600 },
+        "passage": { "type": "string", "maxLength": 2400 },
+        "options": { "type": "array" },
+        "correctIndex": { "type": "number" },
+        "explanation": { "type": "string", "maxLength": 1600 },
+        "marks": { "type": "number" },
+        "isPublished": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "subject", "topic", "difficulty", "stem", "options", "correctIndex", "marks", "isPublished", "createdAt", "updatedAt"]
+    },
+    "Examination": {
+      "title": "Examination",
+      "description": "Examination template and configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "programmeId": { "type": "string", "maxLength": 128 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "examType": { "type": "string", "enum": ["practice", "mock"] },
+        "questionCount": { "type": "number" },
+        "durationMinutes": { "type": "number" },
+        "marksPerQuestion": { "type": "number" },
+        "negativeMarking": { "type": "boolean" },
+        "randomize": { "type": "boolean" },
+        "showExplanations": { "type": "boolean" },
+        "questionIds": { "type": "array" },
+        "requiredPlan": { "type": "string", "enum": ["free", "starter", "standard", "pro"] },
+        "isPublished": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "programmeId", "subject", "examType", "questionCount", "durationMinutes", "marksPerQuestion", "isPublished", "createdAt", "updatedAt"]
+    },
+    "ExamAttempt": {
+      "title": "ExamAttempt",
+      "description": "Submitted student examination attempt and computed result summary.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "maxLength": 128 },
+        "examTitle": { "type": "string", "maxLength": 160 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "percentage": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "incorrectCount": { "type": "number" },
+        "unansweredCount": { "type": "number" },
+        "durationUsedSeconds": { "type": "number" },
+        "status": { "type": "string", "enum": ["completed"] },
+        "subjectBreakdown": { "type": "array" },
+        "topicBreakdown": { "type": "array" },
+        "weakTopics": { "type": "array" },
+        "submittedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "examId", "examTitle", "subject", "score", "maxScore", "percentage", "correctCount", "incorrectCount", "unansweredCount", "status", "submittedAt"]
+    },
+    "LiveSession": {
+      "title": "LiveSession",
+      "description": "Scheduled online classroom session.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "programmeId": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 800 },
+        "instructorName": { "type": "string", "maxLength": 120 },
+        "scheduledStart": { "type": "string", "maxLength": 64 },
+        "durationMinutes": { "type": "number" },
+        "status": { "type": "string", "enum": ["scheduled", "live", "ended"] },
+        "roomName": { "type": "string", "maxLength": 128 },
+        "requiredPlan": { "type": "string", "enum": ["free", "starter", "standard", "pro"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "subject", "instructorName", "scheduledStart", "durationMinutes", "status", "roomName", "createdAt"]
+    },
+    "LiveMessage": {
+      "title": "LiveMessage",
+      "description": "Chat message or student question inside a live session.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "maxLength": 120 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "isQuestion": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sessionId", "userId", "userName", "text", "isQuestion", "createdAt"]
+    },
+    "LiveAttendance": {
+      "title": "LiveAttendance",
+      "description": "Student attendance log for scheduled live classrooms.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 180, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "maxLength": 120 },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "leftAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sessionId", "userId", "userName", "joinedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Institution announcement published by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "body": { "type": "string", "maxLength": 1200 },
+        "audience": { "type": "string", "enum": ["all", "students", "instructors"] },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "body", "audience", "authorId", "authorName", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Per-user academic or account notification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 600 },
+        "category": { "type": "string", "enum": ["exam", "class", "subscription", "academic", "system"] },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "message", "category", "isRead", "createdAt"]
+    },
+    "SupportRequest": {
+      "title": "SupportRequest",
+      "description": "Student help and support ticket.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 5, "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "reply": { "type": "string", "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userEmail", "userName", "subject", "message", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative audit record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetType": { "type": "string", "maxLength": 80 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorId", "actorEmail", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "PlatformSetting": {
+      "title": "PlatformSetting",
+      "description": "Global platform configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "platformName": { "type": "string", "maxLength": 100 },
+        "supportEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "supportPhone": { "type": "string", "maxLength": 40 },
+        "activeExamCycle": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "platformName", "supportEmail", "activeExamCycle", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "Private user account profiles." },
+    "/admins/{userId}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Administrative role grants." },
+    "/instructors/{instructorId}": { "schema": { "$ref": "#/entities/Instructor" }, "description": "Public instructor profiles." },
+    "/programmes/{programmeId}": { "schema": { "$ref": "#/entities/Programme" }, "description": "Examination programmes." },
+    "/courses/{courseId}": { "schema": { "$ref": "#/entities/Course" }, "description": "Structured subject courses." },
+    "/lessons/{lessonId}": { "schema": { "$ref": "#/entities/Lesson" }, "description": "Topic, chapter, and video lessons." },
+    "/lesson_progress/{progressId}": { "schema": { "$ref": "#/entities/LessonProgress" }, "description": "Student video viewing progress." },
+    "/enrollments/{enrollmentId}": { "schema": { "$ref": "#/entities/Enrollment" }, "description": "Student course enrollments." },
+    "/bookmarks/{bookmarkId}": { "schema": { "$ref": "#/entities/Bookmark" }, "description": "Saved bookmarks." },
+    "/subscription_plans/{planId}": { "schema": { "$ref": "#/entities/SubscriptionPlan" }, "description": "Configurable subscription packages." },
+    "/subscriptions/{subscriptionId}": { "schema": { "$ref": "#/entities/Subscription" }, "description": "Student subscription entitlements." },
+    "/payments/{paymentId}": { "schema": { "$ref": "#/entities/Payment" }, "description": "Payment verification records." },
+    "/questions/{questionId}": { "schema": { "$ref": "#/entities/Question" }, "description": "Protected question bank items." },
+    "/examinations/{examId}": { "schema": { "$ref": "#/entities/Examination" }, "description": "Published exam templates." },
+    "/exam_attempts/{attemptId}": { "schema": { "$ref": "#/entities/ExamAttempt" }, "description": "Completed exam results." },
+    "/live_sessions/{sessionId}": { "schema": { "$ref": "#/entities/LiveSession" }, "description": "Scheduled live classroom sessions." },
+    "/live_messages/{messageId}": { "schema": { "$ref": "#/entities/LiveMessage" }, "description": "Live classroom chat and Q&A." },
+    "/live_attendance/{attendanceId}": { "schema": { "$ref": "#/entities/LiveAttendance" }, "description": "Live classroom attendance logs." },
+    "/announcements/{announcementId}": { "schema": { "$ref": "#/entities/Announcement" }, "description": "Institution announcements." },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "Per-user notifications." },
+    "/support_requests/{requestId}": { "schema": { "$ref": "#/entities/SupportRequest" }, "description": "Student support tickets." },
+    "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable admin audit log." },
+    "/platform_settings/{settingId}": { "schema": { "$ref": "#/entities/PlatformSetting" }, "description": "Global platform configuration." }
+  }
+}

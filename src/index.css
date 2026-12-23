@@ -1,0 +1,333 @@
+@import "tailwindcss";
+
+@theme {
+  /* Approved Typography: Sora (Display) + DM Sans (Body) + IBM Plex Mono (Technical/Data) */
+  --font-display: "Sora", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* VARSITY EDGE — OBSIDIAN Design Tokens */
+  --color-ve-obsidian: #080808;
+  --color-ve-graphite-deep: #111111;
+  --color-ve-graphite: #191919;
+  --color-ve-elevated: #202020;
+  --color-ve-gold: #C5A15D;
+  --color-ve-gold-soft: #E2C98E;
+  --color-ve-gold-pressed: #B48F4B;
+  --color-ve-gold-deep: #8C6E34;
+  --color-ve-ivory: #F5F2EA;
+  --color-ve-muted: #A6A198;
+}
+
+:root {
+  /* Approved Palette Core */
+  --ve-obsidian: #080808;
+  --ve-graphite-deep: #111111;
+  --ve-graphite: #191919;
+  --ve-elevated: #202020;
+  --ve-gold: #C5A15D;
+  --ve-gold-soft: #E2C98E;
+  --ve-gold-pressed: #B48F4B;
+  --ve-gold-deep: #8C6E34;
+  --ve-ivory: #F5F2EA;
+  --ve-muted: #A6A198;
+
+  /* Borders & Hairlines */
+  --ve-border: rgba(245, 242, 234, 0.08);
+  --ve-border-strong: rgba(245, 242, 234, 0.14);
+  --ve-border-gold: rgba(197, 161, 93, 0.34);
+
+  /* Public Website & Shared Dark Surfaces */
+  --ve-web-bg: #080808;
+  --ve-web-surface: #111111;
+  --ve-web-card: #191919;
+  --ve-web-glass: rgba(8, 8, 8, 0.84);
+  --ve-web-border: rgba(245, 242, 234, 0.09);
+  --ve-web-border-hover: rgba(197, 161, 93, 0.4);
+  --ve-web-text-primary: #F5F2EA;
+  --ve-web-text-secondary: #A6A198;
+  --ve-web-text-muted: #8E8980;
+
+  /* Semantic Status (Restrained, paired with text/icons) */
+  --ve-success: #4EA87C;
+  --ve-warning: #D9A44A;
+  --ve-danger: #D66363;
+
+  /* Motion Timing */
+  --ve-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --ve-ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    background-color: #080808;
+    color-scheme: dark;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #C5A15D;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+/* Custom subtle dark scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(245, 242, 234, 0.12);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(197, 161, 93, 0.4);
+}
+
+/* Subtle obsidian ambient hero lighting */
+.ve-hero-obsidian {
+  background-image:
+    radial-gradient(60% 48% at 50% 0%, rgba(197, 161, 93, 0.11), rgba(23, 23, 23, 0.25) 55%, transparent 100%),
+    radial-gradient(42% 38% at 85% 90%, rgba(226, 201, 142, 0.05), transparent 100%);
+}
+
+/* Ambient portal atmosphere — ultra-subtle overhead champagne illumination */
+.ve-portal-ambient {
+  background-image:
+    radial-gradient(50% 34% at 32% 0%, rgba(197, 161, 93, 0.09), transparent 70%),
+    radial-gradient(42% 28% at 92% 6%, rgba(226, 201, 142, 0.045), transparent 72%);
+}
+
+/* Smoked glass surface for topbar, floating nav, command panels */
+.ve-smoked-glass {
+  background: linear-gradient(180deg, rgba(25, 25, 25, 0.78) 0%, rgba(14, 14, 14, 0.88) 100%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(245, 242, 234, 0.09);
+}
+
+/* Primary OBSIDIAN graphite card surface with restrained hover elevation */
+.ve-obsidian-card {
+  background-color: #191919;
+  border: 1px solid rgba(245, 242, 234, 0.08);
+  transition: transform 200ms var(--ve-ease), border-color 200ms var(--ve-ease), background-color 200ms var(--ve-ease), box-shadow 200ms var(--ve-ease);
+}
+
+.ve-obsidian-card-interactive:hover {
+  transform: translateY(-2px);
+  border-color: rgba(197, 161, 93, 0.3);
+  background-color: #1D1D1D;
+  box-shadow: 0 14px 36px -18px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(197, 161, 93, 0.08);
+}
+
+/* Deep recessed container surface for tables/charts/nested regions */
+.ve-obsidian-panel {
+  background-color: #141414;
+  border: 1px solid rgba(245, 242, 234, 0.07);
+}
+
+/* Whisper-thin champagne-gold top hairline accent */
+.ve-gold-hairline {
+  background: linear-gradient(90deg, transparent 0%, rgba(197, 161, 93, 0.45) 35%, rgba(226, 201, 142, 0.72) 50%, rgba(197, 161, 93, 0.45) 65%, transparent 100%);
+}
+
+/* Subtle architectural graphite lattice */
+.ve-subtle-lattice {
+  background-image:
+    linear-gradient(to right, rgba(245, 242, 234, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(245, 242, 234, 0.025) 1px, transparent 1px);
+  background-size: 72px 72px;
+}
+
+/* Primary champagne-gold button with guaranteed high-contrast obsidian ink */
+.ve-btn-gold {
+  background: linear-gradient(180deg, #D2AF6C 0%, #C5A15D 100%);
+  color: #080808;
+  transition: transform 160ms var(--ve-ease), filter 180ms var(--ve-ease), box-shadow 180ms var(--ve-ease);
+}
+
+.ve-btn-gold:hover {
+  filter: brightness(1.09);
+  box-shadow: 0 6px 20px -8px rgba(197, 161, 93, 0.5);
+}
+
+.ve-btn-gold:active {
+  transform: scale(0.98);
+  filter: brightness(0.96);
+}
+
+.ve-btn-gold:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+/* Secondary graphite hairline button */
+.ve-btn-ghost {
+  background-color: #202020;
+  color: #F5F2EA;
+  border: 1px solid rgba(245, 242, 234, 0.12);
+  transition: transform 160ms var(--ve-ease), border-color 180ms var(--ve-ease), background-color 180ms var(--ve-ease), color 180ms var(--ve-ease);
+}
+
+.ve-btn-ghost:hover {
+  border-color: rgba(197, 161, 93, 0.42);
+  background-color: #262626;
+  color: #E2C98E;
+}
+
+.ve-btn-ghost:active {
+  transform: scale(0.98);
+}
+
+/* Dark input styling */
+.ve-input {
+  background-color: #111111;
+  color: #F5F2EA;
+  border: 1px solid rgba(245, 242, 234, 0.12);
+  transition: border-color 160ms var(--ve-ease), background-color 160ms var(--ve-ease);
+}
+
+.ve-input::placeholder {
+  color: #7D786F;
+}
+
+.ve-input:focus {
+  border-color: rgba(197, 161, 93, 0.55);
+  background-color: #141414;
+  outline: none;
+}
+
+/* ============================================================
+   OBSIDIAN Motion System (GPU-composited transform & opacity)
+   ============================================================ */
+@keyframes veFadeUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes veViewEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes veModalEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes veBackdropEnter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes veProgressGrow {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@keyframes veHorizonBreath {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.78; }
+}
+
+@keyframes veSheetUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.ve-enter {
+  opacity: 0;
+  animation: veFadeUp 460ms var(--ve-ease) forwards;
+}
+
+.ve-stagger-1 { animation-delay: 40ms; }
+.ve-stagger-2 { animation-delay: 95ms; }
+.ve-stagger-3 { animation-delay: 150ms; }
+.ve-stagger-4 { animation-delay: 205ms; }
+.ve-stagger-5 { animation-delay: 260ms; }
+.ve-stagger-6 { animation-delay: 315ms; }
+
+.ve-view-enter {
+  animation: veViewEnter 300ms var(--ve-ease) both;
+}
+
+.ve-modal-enter {
+  animation: veModalEnter 260ms var(--ve-ease) both;
+}
+
+.ve-backdrop-enter {
+  animation: veBackdropEnter 200ms ease-out both;
+}
+
+.ve-sheet-enter {
+  animation: veSheetUp 280ms var(--ve-ease) both;
+}
+
+.ve-progress-origin {
+  transform-origin: left center;
+  animation: veProgressGrow 680ms var(--ve-ease) both;
+}
+
+.ve-horizon-beam {
+  animation: veHorizonBreath 7s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .ve-enter {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
