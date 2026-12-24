@@ -28,16 +28,21 @@ import {
   createOrResumeExamSession,
   validateAndConsumeSession,
 } from './server/examSession.ts';
-import { getPersistenceStatus } from './server/durableStore.ts';
+import {
+  bootstrapSharedInfrastructure,
+  flushPendingSharedWrites,
+  getPersistenceStatus,
+} from './server/durableStore.ts';
+import { getFirebaseAdminDiagnostics } from './server/firebaseAdmin.ts';
 import {
   assertProductionConfigOrThrow,
   parseAllowedOrigins,
 } from './server/productionConfig.ts';
 import { createRateLimiter } from './server/rateLimiter.ts';
 import {
+  getPaymentLedgerEntry,
   recordPaymentInitialized,
-  recordWebhookEvent,
-  settleVerifiedPayment,
+  verifyAndActivatePaymentLifecycle,
   verifyPaymentSignatureRaw,
 } from './server/paymentLedger.ts';
 import {
@@ -45,12 +50,14 @@ import {
   createLiveSessionRecord,
   deleteClassroomMessage,
   deleteLiveSessionRecord,
+  flushPendingAttendanceNow,
   getAuthorizedPlaybackInfo,
   getAuthorizedRecording,
   getInternalLiveSession,
   getProviderConfigurationStatus,
   getPublicLiveSession,
   getSessionAttendanceReport,
+  initLiveClassroomRedisCoordination,
   listLiveMessagesForCaller,
   listLiveSessions,
   mintStreamToken,
@@ -68,9 +75,15 @@ import {
   extractBearerToken,
   fetchFirestoreDocAsUser,
   loadCallerEntitlementContext,
+  runFirestoreQueryAsUser,
   verifyFirebaseIdToken,
   type CallerEntitlementContext,
 } from './server/auth.ts';
+import {
+  apiErrorMiddleware,
+  apiNotFoundMiddleware,
+  asyncHandler,
+} from './server/apiMiddleware.ts';
 import {
   INITIAL_COURSES,
   INITIAL_EXAMINATIONS,
@@ -95,7 +108,7 @@ import {
   computeTopicMastery,
   detectWeaknesses,
 } from './src/lib/studentIntelligence.ts';
-import type { Course, ExamAttemptRecord, Examination, Lesson, LiveSession, SubscriptionPlan } from './src/types.ts';
+import type { Course, ExamAttemptRecord, Examination, Lesson, LessonProgress, LiveSession, SubscriptionPlan } from './src/types.ts';
 
 dotenv.config();
 
@@ -244,25 +257,45 @@ function sanitizeMediaUrl(raw: unknown, allowHash = false): string {
   }
 }
 
-app.get('/api/health', (_req, res) => {
+// Express 4 async-safe API route registrar so no rejected promise leaks into SPA HTML fallbacks
+const api = {
+  get: (routePath: string, handler: Parameters<typeof asyncHandler>[0]) =>
+    app.get(routePath, asyncHandler(handler)),
+  post: (routePath: string, handler: Parameters<typeof asyncHandler>[0]) =>
+    app.post(routePath, asyncHandler(handler)),
+  patch: (routePath: string, handler: Parameters<typeof asyncHandler>[0]) =>
+    app.patch(routePath, asyncHandler(handler)),
+  delete: (routePath: string, handler: Parameters<typeof asyncHandler>[0]) =>
+    app.delete(routePath, asyncHandler(handler)),
+};
+
+api.get('/api/health', (_req, res) => {
+  const adminDiag = getFirebaseAdminDiagnostics(process.env);
+  const storage = getPersistenceStatus();
   res.json({
     ok: true,
-    storage: getPersistenceStatus(),
+    storage,
+    firebaseAdmin: adminDiag,
+    liveClassroom: getProviderConfigurationStatus(),
     config: {
       nodeEnv: productionConfig.nodeEnv,
       sessionSecretValid: productionConfig.sessionSecretValid,
       paystackMode: productionConfig.paystackMode,
       paystackCurrency: productionConfig.paystackCurrency,
-      firebaseAdminConfigured: productionConfig.firebaseAdminConfigured,
+      firebaseAdminConfigured: adminDiag.configured,
       streamingAnyConfigured: productionConfig.streamingProviders.anyConfigured,
       cbtRequireSessionToken: productionConfig.cbtRequireSessionToken,
-      readyForMultiInstanceProduction: productionConfig.readyForMultiInstanceProduction,
+      readyForMultiInstanceProduction:
+        storage.multiInstanceReady &&
+        productionConfig.sessionSecretValid &&
+        adminDiag.configured &&
+        (productionConfig.paystackMode === 'sandbox' || productionConfig.paystackMode === 'live'),
     },
   });
 });
 
 // Server-verified lesson access & media delivery (never exposes restricted videoUrl/resourceUrl)
-app.get('/api/lessons/:lessonId/access', async (req, res) => {
+api.get('/api/lessons/:lessonId/access', async (req, res) => {
   const { lessonId } = req.params;
   if (!lessonId || !/^[a-zA-Z0-9_\-]+$/.test(lessonId)) {
     return res.status(400).json({ error: 'Invalid lesson identifier.' });
@@ -339,7 +372,7 @@ app.get('/api/lessons/:lessonId/access', async (req, res) => {
 });
 
 // Sanitized course lesson index (strips restricted videoUrl/resourceUrl server-side)
-app.get('/api/courses/:courseId/lessons', async (req, res) => {
+api.get('/api/courses/:courseId/lessons', async (req, res) => {
   const { courseId } = req.params;
   if (!courseId || !/^[a-zA-Z0-9_\-]+$/.test(courseId)) {
     return res.status(400).json({ error: 'Invalid course identifier.' });
@@ -404,7 +437,7 @@ app.get('/api/courses/:courseId/lessons', async (req, res) => {
 });
 
 // Authoritative server-computed entitlement check for signed-in users
-app.get('/api/entitlements', async (req, res) => {
+api.get('/api/entitlements', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
   return res.json({
@@ -416,7 +449,7 @@ app.get('/api/entitlements', async (req, res) => {
 
 // Staff-protected endpoint to sync admin-created Firestore questions into the server grading bank.
 // Defaults to full snapshot replacement so deleted Firestore questions are immediately pruned.
-app.post('/api/admin/questions/sync', async (req, res) => {
+api.post('/api/admin/questions/sync', async (req, res) => {
   const ctx = await requireStaff(req, res);
   if (!ctx) return;
 
@@ -432,7 +465,7 @@ app.post('/api/admin/questions/sync', async (req, res) => {
 });
 
 // Staff-protected single question removal from server grading bank
-app.delete('/api/admin/questions/:questionId', async (req, res) => {
+api.delete('/api/admin/questions/:questionId', async (req, res) => {
   const ctx = await requireStaff(req, res);
   if (!ctx) return;
 
@@ -446,7 +479,7 @@ app.delete('/api/admin/questions/:questionId', async (req, res) => {
 
 // Staff-protected summary of available server question IDs/topics for exam set builder picker
 // (correctIndex and explanation are strictly omitted even in catalog listings)
-app.get('/api/admin/questions/catalog', async (req, res) => {
+api.get('/api/admin/questions/catalog', async (req, res) => {
   const ctx = await requireStaff(req, res);
   if (!ctx) return;
 
@@ -471,7 +504,7 @@ app.get('/api/admin/questions/catalog', async (req, res) => {
 });
 
 // Staff-protected genuine analytics from the live combined question bank
-app.get('/api/admin/questions/analytics', async (req, res) => {
+api.get('/api/admin/questions/analytics', async (req, res) => {
   const ctx = await requireStaff(req, res);
   if (!ctx) return;
 
@@ -480,7 +513,7 @@ app.get('/api/admin/questions/analytics', async (req, res) => {
 });
 
 // Staff-protected server-side validation & duplicate detection for CSV/JSON bulk imports
-app.post('/api/admin/questions/validate-import', async (req, res) => {
+api.post('/api/admin/questions/validate-import', async (req, res) => {
   const ctx = await requireStaff(req, res);
   if (!ctx) return;
 
@@ -513,7 +546,7 @@ app.post('/api/admin/questions/validate-import', async (req, res) => {
 });
 
 // Staff-protected Examination Set Builder paper preview (omits correct answers from student view payload)
-app.post('/api/admin/questions/preview-paper', async (req, res) => {
+api.post('/api/admin/questions/preview-paper', async (req, res) => {
   const ctx = await requireStaff(req, res);
   if (!ctx) return;
 
@@ -563,7 +596,7 @@ app.post('/api/admin/questions/preview-paper', async (req, res) => {
 });
 
 // Protected list of server-authoritative attempt summaries (details/answers strictly omitted)
-app.get('/api/exams/attempts', async (req, res) => {
+api.get('/api/exams/attempts', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
 
@@ -588,7 +621,7 @@ app.get('/api/exams/attempts', async (req, res) => {
 });
 
 // Server-computed Student Intelligence analytics strictly for the authenticated caller's own verified attempts
-app.get('/api/student/intelligence', async (req, res) => {
+api.get('/api/student/intelligence', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
 
@@ -606,9 +639,24 @@ app.get('/api/student/intelligence', async (req, res) => {
     isServerVerified: true,
   }));
 
+  const progressList = await runFirestoreQueryAsUser<LessonProgress>(
+    {
+      from: [{ collectionId: 'lesson_progress' }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: 'userId' },
+          op: 'EQUAL',
+          value: { stringValue: ctx.token.uid },
+        },
+      },
+      limit: 200,
+    },
+    ctx.idToken,
+  );
+
   const summary = computeAcademicSummary({
     verifiedAttempts,
-    progressList: [],
+    progressList,
     totalLessons: INITIAL_LESSONS.length,
   });
   const subjectIntelligence = computeSubjectIntelligence(verifiedAttempts, INITIAL_EXAMINATIONS);
@@ -627,7 +675,7 @@ app.get('/api/student/intelligence', async (req, res) => {
 });
 
 // Protected retrieval of persisted examination explanations & graded question details (owner or staff only)
-app.get('/api/exams/attempts/:attemptId/review', async (req, res) => {
+api.get('/api/exams/attempts/:attemptId/review', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
 
@@ -656,7 +704,7 @@ app.get('/api/exams/attempts/:attemptId/review', async (req, res) => {
 });
 
 // Start or resume an authoritative timed CBT examination session (never exposes answers/explanations)
-app.post('/api/exams/:examId/start', async (req, res) => {
+api.post('/api/exams/:examId/start', async (req, res) => {
   const { examId } = req.params;
   if (!examId || !/^[a-zA-Z0-9_\-]+$/.test(examId)) {
     return res.status(400).json({ error: 'Invalid exam identifier.' });
@@ -735,7 +783,7 @@ app.post('/api/exams/:examId/start', async (req, res) => {
 });
 
 // CBT paper fetch (answers & explanations strictly stripped; paid exams enforce server auth & plan tier)
-app.get('/api/exams/:examId/paper', async (req, res) => {
+api.get('/api/exams/:examId/paper', async (req, res) => {
   const { examId } = req.params;
   if (!examId || !/^[a-zA-Z0-9_\-]+$/.test(examId)) {
     return res.status(400).json({ error: 'Invalid exam identifier.' });
@@ -782,7 +830,7 @@ app.get('/api/exams/:examId/paper', async (req, res) => {
 });
 
 // Authoritative server-side CBT submission grading, session locking & immutable result persistence
-app.post('/api/exams/submit', async (req, res) => {
+api.post('/api/exams/submit', async (req, res) => {
   const { examId, answers, durationUsedSeconds, questionIds, submissionKey, sessionToken } = req.body ?? {};
   if (typeof examId !== 'string' || !/^[a-zA-Z0-9_\-]+$/.test(examId)) {
     return res.status(400).json({ error: 'Invalid examId.' });
@@ -870,6 +918,7 @@ app.post('/api/exams/submit', async (req, res) => {
   // Persist authoritative result & graded review details server-side for authenticated candidates
   let attemptId: string | undefined;
   let firestorePersisted = false;
+  let firestoreSyncError: string | undefined;
   if (ctx) {
     attemptId = generateAuthoritativeAttemptId();
     const persisted = persistAuthoritativeAttempt({
@@ -895,19 +944,30 @@ app.post('/api/exams/submit', async (req, res) => {
       status: 'completed',
       sessionId: sessionCheck.session?.sessionId,
     });
-    firestorePersisted = await syncAttemptSummaryToFirestore(persisted, ctx.idToken);
+    const syncOutcome = await syncAttemptSummaryToFirestore(persisted, ctx.token.uid);
+    firestorePersisted = syncOutcome.synced;
+    if (!syncOutcome.synced) {
+      firestoreSyncError = syncOutcome.error;
+      console.warn('[exam-sync]', syncOutcome.code || 'SYNC_FAILED', syncOutcome.error || 'Firestore sync failed.');
+    }
   }
 
   return res.json({
     ...result,
-    ...(attemptId ? { attemptId, firestorePersisted } : {}),
+    ...(attemptId
+      ? {
+          attemptId,
+          firestorePersisted,
+          ...(firestorePersisted ? {} : { firestoreSyncError }),
+        }
+      : {}),
     wasExpired: Boolean(sessionCheck.wasExpired),
     sessionId: sessionCheck.session?.sessionId,
   });
 });
 
 // Paystack payment initialization (auth required; price derived authoritatively from plan catalog)
-app.post('/api/payments/initialize', async (req, res) => {
+api.post('/api/payments/initialize', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
 
@@ -995,8 +1055,8 @@ app.post('/api/payments/initialize', async (req, res) => {
   }
 });
 
-// Paystack server-side verification (auth required + amount & currency check + duplicate prevention)
-app.post('/api/payments/verify', async (req, res) => {
+// Paystack server-side verification & subscription activation
+api.post('/api/payments/verify', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
 
@@ -1009,59 +1069,44 @@ app.post('/api/payments/verify', async (req, res) => {
     return res.status(503).json({
       configured: false,
       verified: false,
+      subscriptionActivated: false,
+      firestoreSynced: false,
       error: 'Paystack verification requires PAYSTACK_SECRET_KEY on the server.',
     });
   }
-  try {
-    const response = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
-      headers: { Authorization: `Bearer ${secretKey}` },
-    });
-    const data = (await response.json()) as {
-      status?: boolean;
-      data?: {
-        status?: string;
-        amount?: number;
-        currency?: string;
-        channel?: string;
-        paid_at?: string;
-        customer?: { email?: string };
-      };
-    };
-    const paidAmountNgn = data.data?.amount ? data.data.amount / 100 : 0;
-    const paidCurrency = typeof data.data?.currency === 'string' ? data.data.currency : productionConfig.paystackCurrency;
-    const settled = settleVerifiedPayment({
-      reference,
-      callerUserId: ctx.token.uid,
-      callerEmail: ctx.token.email,
-      isAdmin: ctx.isAdmin,
-      providerStatus: response.ok && data.status === true ? data.data?.status || 'failed' : 'failed',
-      paidAmountNgn,
-      paidCurrency,
-      channel: data.data?.channel || 'card',
-      paidAt: data.data?.paid_at || null,
-      customerEmail: data.data?.customer?.email,
-    });
-    if (!settled.ok) {
-      return res.status(settled.httpStatus).json({ error: settled.error, verified: false });
-    }
-    return res.json({
-      configured: true,
-      mode: productionConfig.paystackMode,
-      verified: settled.verified,
-      alreadyProcessed: settled.alreadyProcessed,
-      status: settled.status,
-      amountNgn: paidAmountNgn,
-      currency: paidCurrency,
-      channel: data.data?.channel || 'card',
-      paidAt: data.data?.paid_at || null,
-    });
-  } catch {
-    return res.status(502).json({ error: 'Unable to verify payment with Paystack.' });
+
+  const outcome = await verifyAndActivatePaymentLifecycle({
+    reference,
+    secretKey,
+    defaultCurrency: productionConfig.paystackCurrency,
+    callerUserId: ctx.token.uid,
+    callerEmail: ctx.token.email,
+    isAdmin: ctx.isAdmin,
+  });
+
+  if (!outcome.ok) {
+    return res.status(outcome.httpStatus).json({ error: outcome.error, verified: false });
   }
+
+  return res.json({
+    configured: true,
+    mode: productionConfig.paystackMode,
+    verified: outcome.verified,
+    alreadyProcessed: outcome.alreadyProcessed,
+    status: outcome.status,
+    amountNgn: outcome.amountNgn,
+    currency: outcome.currency,
+    channel: outcome.channel,
+    paidAt: outcome.paidAt,
+    subscriptionActivated: outcome.subscriptionActivated,
+    firestoreSynced: outcome.firestoreSynced,
+    ...(outcome.firestoreSyncError ? { firestoreSyncError: outcome.firestoreSyncError } : {}),
+    ...(outcome.planId ? { planId: outcome.planId, planName: outcome.planName } : {}),
+  });
 });
 
-// Paystack webhook signature verification (HMAC-SHA512 over EXACT raw request bytes + idempotent replay guard)
-app.post('/api/payments/webhook', (req, res) => {
+// Paystack webhook signature verification (HMAC-SHA512 over raw bytes + independent API verification before activation)
+api.post('/api/payments/webhook', async (req, res) => {
   const secretKey = process.env.PAYSTACK_SECRET_KEY;
   if (!secretKey) {
     return res.status(503).json({ error: 'Webhook secret not configured.' });
@@ -1079,25 +1124,39 @@ app.post('/api/payments/webhook', (req, res) => {
     data?: {
       id?: number | string;
       reference?: string;
-      status?: string;
-      amount?: number;
-      currency?: string;
-      channel?: string;
+      customer?: { email?: string };
+      metadata?: { uid?: string };
     };
   };
   const reference = typeof evt?.data?.reference === 'string' ? evt.data.reference : '';
   if (reference && /^[a-zA-Z0-9_\-]+$/.test(reference)) {
     const eventKey = `${evt.event || 'unknown'}:${evt.data?.id ?? reference}`;
-    const result = recordWebhookEvent({
+    const entry = getPaymentLedgerEntry(reference);
+    const outcome = await verifyAndActivatePaymentLifecycle({
       reference,
-      event: String(evt.event || ''),
-      eventKey,
-      providerStatus: String(evt.data?.status || '').toLowerCase(),
-      paidAmountNgn: evt.data?.amount ? evt.data.amount / 100 : 0,
-      paidCurrency: typeof evt.data?.currency === 'string' ? evt.data.currency : undefined,
-      channel: evt.data?.channel,
+      secretKey,
+      defaultCurrency: productionConfig.paystackCurrency,
+      callerUserId: entry?.userId || String(evt.data?.metadata?.uid || 'webhook'),
+      callerEmail: entry?.userEmail || String(evt.data?.customer?.email || ''),
+      isAdmin: true,
+      webhookEventKey: eventKey,
     });
-    return res.status(200).json({ received: true, duplicate: result.duplicate, status: result.status });
+    if (!outcome.ok) {
+      return res.status(200).json({
+        received: true,
+        verified: false,
+        subscriptionActivated: false,
+        reason: outcome.error,
+      });
+    }
+    return res.status(200).json({
+      received: true,
+      duplicate: outcome.alreadyProcessed,
+      verified: outcome.verified,
+      status: outcome.status,
+      subscriptionActivated: outcome.subscriptionActivated,
+      firestoreSynced: outcome.firestoreSynced,
+    });
   }
   return res.status(200).json({ received: true });
 });
@@ -1115,7 +1174,7 @@ async function resolveCallerRole(ctx: CallerEntitlementContext): Promise<'admin'
 }
 
 // Public-safe catalog of live sessions (NEVER leaks private playback or recording URLs)
-app.get('/api/live/sessions', (req, res) => {
+api.get('/api/live/sessions', (req, res) => {
   const status = typeof req.query.status === 'string' ? req.query.status : undefined;
   const examBoard = typeof req.query.examBoard === 'string' ? req.query.examBoard : undefined;
   return res.json({
@@ -1125,7 +1184,7 @@ app.get('/api/live/sessions', (req, res) => {
 });
 
 // Staff: Create / schedule live session
-app.post('/api/live/sessions', async (req, res) => {
+api.post('/api/live/sessions', async (req, res) => {
   const ctx = await requireStaff(req, res);
   if (!ctx) return;
   const result = createLiveSessionRecord(req.body ?? {}, {
@@ -1137,7 +1196,7 @@ app.post('/api/live/sessions', async (req, res) => {
 });
 
 // Staff: Edit live session details, participation controls, broadcast/recording config
-app.patch('/api/live/sessions/:id', async (req, res) => {
+api.patch('/api/live/sessions/:id', async (req, res) => {
   const ctx = await requireStaff(req, res);
   if (!ctx) return;
   const result = updateLiveSessionRecord(req.params.id, req.body ?? {});
@@ -1146,7 +1205,7 @@ app.patch('/api/live/sessions/:id', async (req, res) => {
 });
 
 // Staff: Start session lifecycle (scheduled -> live)
-app.post('/api/live/sessions/:id/start', async (req, res) => {
+api.post('/api/live/sessions/:id/start', async (req, res) => {
   const ctx = await requireStaff(req, res);
   if (!ctx) return;
   const result = transitionSessionStatus(req.params.id, 'live');
@@ -1155,7 +1214,7 @@ app.post('/api/live/sessions/:id/start', async (req, res) => {
 });
 
 // Staff: End session lifecycle (closes open attendance segments + optional recording metadata)
-app.post('/api/live/sessions/:id/end', async (req, res) => {
+api.post('/api/live/sessions/:id/end', async (req, res) => {
   const ctx = await requireStaff(req, res);
   if (!ctx) return;
   const { recordingUrl, recordingTitle, recordingDurationSeconds } = req.body ?? {};
@@ -1169,7 +1228,7 @@ app.post('/api/live/sessions/:id/end', async (req, res) => {
 });
 
 // Staff: Delete live session
-app.delete('/api/live/sessions/:id', async (req, res) => {
+api.delete('/api/live/sessions/:id', async (req, res) => {
   const ctx = await requireStaff(req, res);
   if (!ctx) return;
   const removed = deleteLiveSessionRecord(req.params.id);
@@ -1178,7 +1237,7 @@ app.delete('/api/live/sessions/:id', async (req, res) => {
 });
 
 // Authenticated: Join classroom (entitlement check + server-authoritative attendance + stream token)
-app.post('/api/live/sessions/:id/join', async (req, res) => {
+api.post('/api/live/sessions/:id/join', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
 
@@ -1217,7 +1276,7 @@ app.post('/api/live/sessions/:id/join', async (req, res) => {
 });
 
 // Authenticated: Attendance heartbeat (ignores any client-supplied duration/timestamps)
-app.post('/api/live/sessions/:id/heartbeat', async (req, res) => {
+api.post('/api/live/sessions/:id/heartbeat', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
   const session = getInternalLiveSession(req.params.id);
@@ -1230,7 +1289,7 @@ app.post('/api/live/sessions/:id/heartbeat', async (req, res) => {
 });
 
 // Authenticated: Attendance leave event (server-authoritative timestamp)
-app.post('/api/live/sessions/:id/leave', async (req, res) => {
+api.post('/api/live/sessions/:id/leave', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
   const attendance = recordAttendanceLeave(req.params.id, ctx.token.uid);
@@ -1238,7 +1297,7 @@ app.post('/api/live/sessions/:id/leave', async (req, res) => {
 });
 
 // Short-lived HMAC stream-token authenticated SSE room channel
-app.get('/api/live/sessions/:id/events', (req, res) => {
+api.get('/api/live/sessions/:id/events', (req, res) => {
   const token = typeof req.query.streamToken === 'string' ? req.query.streamToken : '';
   const payload = verifyStreamToken(token, req.params.id);
   if (!payload) {
@@ -1269,7 +1328,7 @@ app.get('/api/live/sessions/:id/events', (req, res) => {
 });
 
 // Authenticated: List visible classroom messages / Q&A / announcements
-app.get('/api/live/sessions/:id/messages', async (req, res) => {
+api.get('/api/live/sessions/:id/messages', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
   const session = getInternalLiveSession(req.params.id);
@@ -1283,7 +1342,7 @@ app.get('/api/live/sessions/:id/messages', async (req, res) => {
 });
 
 // Authenticated: Post chat / question / announcement (rate-limited & moderated)
-app.post('/api/live/sessions/:id/messages', async (req, res) => {
+api.post('/api/live/sessions/:id/messages', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
   const session = getInternalLiveSession(req.params.id);
@@ -1306,7 +1365,7 @@ app.post('/api/live/sessions/:id/messages', async (req, res) => {
 });
 
 // Staff: Moderate message (approve, hide, pin, mark answered)
-app.patch('/api/live/sessions/:id/messages/:messageId', async (req, res) => {
+api.patch('/api/live/sessions/:id/messages/:messageId', async (req, res) => {
   const ctx = await requireStaff(req, res);
   if (!ctx) return;
   const { moderationStatus, isAnswered, isPinned } = req.body ?? {};
@@ -1320,7 +1379,7 @@ app.patch('/api/live/sessions/:id/messages/:messageId', async (req, res) => {
 });
 
 // Authenticated: Toggle question upvote
-app.post('/api/live/sessions/:id/messages/:messageId/upvote', async (req, res) => {
+api.post('/api/live/sessions/:id/messages/:messageId/upvote', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
   const result = toggleQuestionUpvote(req.params.id, req.params.messageId, ctx.token.uid);
@@ -1329,7 +1388,7 @@ app.post('/api/live/sessions/:id/messages/:messageId/upvote', async (req, res) =
 });
 
 // Owner or Staff: Delete message
-app.delete('/api/live/sessions/:id/messages/:messageId', async (req, res) => {
+api.delete('/api/live/sessions/:id/messages/:messageId', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
   const role = await resolveCallerRole(ctx);
@@ -1343,7 +1402,7 @@ app.delete('/api/live/sessions/:id/messages/:messageId', async (req, res) => {
 });
 
 // Staff ONLY: Attendance records & summary metrics
-app.get('/api/live/sessions/:id/attendance', async (req, res) => {
+api.get('/api/live/sessions/:id/attendance', async (req, res) => {
   const ctx = await requireStaff(req, res);
   if (!ctx) return;
   const session = getInternalLiveSession(req.params.id);
@@ -1355,7 +1414,7 @@ app.get('/api/live/sessions/:id/attendance', async (req, res) => {
 });
 
 // Authenticated + Entitled: Completed recording playback authorization
-app.get('/api/live/sessions/:id/recording', async (req, res) => {
+api.get('/api/live/sessions/:id/recording', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
   const result = getAuthorizedRecording(req.params.id, ctx.entitlements);
@@ -1366,7 +1425,7 @@ app.get('/api/live/sessions/:id/recording', async (req, res) => {
 });
 
 // Backward-compatible LiveKit room authorization check (auth + live-class entitlement enforced server-side)
-app.post('/api/live/token', async (req, res) => {
+api.post('/api/live/token', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
 
@@ -1414,7 +1473,7 @@ app.post('/api/live/token', async (req, res) => {
 });
 
 // Server-side AI Tutor powered by @google/genai Interactions API (auth + aiTutorAccess enforced server-side)
-app.post('/api/ai-tutor', async (req, res) => {
+api.post('/api/ai-tutor', async (req, res) => {
   const ctx = await requireAuth(req, res);
   if (!ctx) return;
 
@@ -1471,6 +1530,13 @@ app.post('/api/ai-tutor', async (req, res) => {
 });
 
 async function startServer() {
+  await bootstrapSharedInfrastructure(process.env);
+  await initLiveClassroomRedisCoordination();
+
+  // Guarantee ALL unmatched /api/* routes and /api/* errors return structured JSON (never HTML <!doctype html>)
+  app.use('/api', apiNotFoundMiddleware);
+  app.use('/api', apiErrorMiddleware);
+
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const vite = await createViteServer({
@@ -1504,24 +1570,20 @@ async function startServer() {
     });
   }
 
-  // Global error handler — never leak stack traces, internal paths, or secrets
-  app.use((err: Error & { status?: number; type?: string }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    const status = typeof err.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
-    if (err.type === 'entity.parse.failed') {
-      return res.status(400).json({ error: 'Malformed JSON request body.' });
-    }
-    if (err.type === 'entity.too.large') {
-      return res.status(413).json({ error: 'Request payload exceeds the 1 MB limit.' });
-    }
-    console.error('[server-error]', status, err.name || 'Error');
-    return res.status(status).json({
-      error: status >= 500 ? 'An internal server error occurred.' : 'Request could not be processed.',
-    });
-  });
+  // Global fallback error handler — never leak stack traces, internal paths, or secrets
+  app.use(apiErrorMiddleware);
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`VarsityEdge server listening on http://localhost:${PORT}`);
   });
+
+  const shutdown = async () => {
+    flushPendingAttendanceNow();
+    await flushPendingSharedWrites().catch(() => {});
+    server.close(() => process.exit(0));
+  };
+  process.once('SIGTERM', () => { void shutdown(); });
+  process.once('SIGINT', () => { void shutdown(); });
 }
 
 startServer().catch((err) => {

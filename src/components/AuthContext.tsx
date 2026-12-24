@@ -22,6 +22,7 @@ import type { UserProfile } from '../types';
 
 export interface AuthDiagnosticState {
   code?: string;
+  hostname?: string;
   canRetry: boolean;
   offerPopupFallback: boolean;
   offerRedirectFallback: boolean;
@@ -137,6 +138,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setAuthError(mapped.userMessage);
           setAuthDiagnostic({
             code: mapped.code,
+            hostname: env.hostname || undefined,
             canRetry: mapped.canRetry,
             offerPopupFallback: mapped.offerPopupFallback,
             offerRedirectFallback: mapped.offerRedirectFallback,
@@ -252,6 +254,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setAuthError(redirMapped.userMessage);
             setAuthDiagnostic({
               code: redirMapped.code,
+              hostname: env.hostname || undefined,
               canRetry: redirMapped.canRetry,
               offerPopupFallback: redirMapped.offerPopupFallback,
               offerRedirectFallback: redirMapped.offerRedirectFallback,
@@ -268,6 +271,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAuthError(mapped.userMessage);
         setAuthDiagnostic({
           code: mapped.code,
+          hostname: env.hostname || undefined,
           canRetry: mapped.canRetry,
           offerPopupFallback: mapped.offerPopupFallback,
           offerRedirectFallback: mapped.offerRedirectFallback,

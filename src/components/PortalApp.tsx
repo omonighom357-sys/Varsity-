@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Award,
@@ -113,6 +113,8 @@ interface PortalAppProps {
   liveSessions: LiveSession[];
   instructors?: InstructorProfile[];
   initialView?: PortalView;
+  pendingPaymentRef?: string | null;
+  onPaymentRefHandled?: () => void;
   onStartExam: (examId: string) => void;
   onRefreshCatalog: () => void;
   onRefreshProfile: () => void;
@@ -220,6 +222,8 @@ export const PortalApp: React.FC<PortalAppProps> = ({
   liveSessions,
   instructors = [],
   initialView = 'dashboard',
+  pendingPaymentRef = null,
+  onPaymentRefHandled,
   onStartExam,
   onRefreshCatalog,
   onRefreshProfile,
@@ -249,6 +253,13 @@ export const PortalApp: React.FC<PortalAppProps> = ({
 
   const [statusMessage, setStatusMessage] = useState('');
   const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [verifyingRef, setVerifyingRef] = useState<string | null>(null);
+  const [paymentNotice, setPaymentNotice] = useState<{
+    tone: 'success' | 'pending' | 'error';
+    message: string;
+    reference?: string;
+  } | null>(null);
+  const handledPaymentRefs = useRef<Set<string>>(new Set());
   const [dismissedMilestone, setDismissedMilestone] = useState(false);
 
   // Profile form state
@@ -286,7 +297,11 @@ export const PortalApp: React.FC<PortalAppProps> = ({
       ? fetch('/api/exams/attempts', { headers: authHeaders })
           .then(async (res) => {
             if (!res.ok) return [] as ExamAttemptRecord[];
-            const body = (await res.json()) as { attempts?: ExamAttemptRecord[] };
+            const { parseApiJsonResponse } = await import('../lib/apiClient');
+            const body = await parseApiJsonResponse<{ attempts?: ExamAttemptRecord[] }>(
+              res,
+              '/api/exams/attempts',
+            );
             return Array.isArray(body.attempts) ? body.attempts : [];
           })
           .catch(() => [] as ExamAttemptRecord[])
@@ -438,11 +453,96 @@ export const PortalApp: React.FC<PortalAppProps> = ({
 
   const recentMaterials = useMemo(() => lessons.filter((l) => Boolean(l.resourceTitle)).slice(0, 3), [lessons]);
 
+  const verifyPaymentReference = useCallback(
+    async (reference: string) => {
+      if (!reference) return;
+      setVerifyingRef(reference);
+      try {
+        const authHeaders = await getAuthHeaders();
+        const endpoint = '/api/payments/verify';
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({ reference }),
+        });
+        const { parseApiJsonResponse, ApiHttpError, ApiResponseParseError } = await import('../lib/apiClient');
+        let body: {
+          verified?: boolean;
+          status?: string;
+          subscriptionActivated?: boolean;
+          firestoreSynced?: boolean;
+          firestoreSyncError?: string;
+          planName?: string;
+          error?: string;
+        };
+        try {
+          body = await parseApiJsonResponse(res, endpoint);
+        } catch (parseErr) {
+          const msg =
+            parseErr instanceof ApiHttpError || parseErr instanceof ApiResponseParseError
+              ? parseErr.message
+              : 'Payment could not be verified.';
+          setPaymentNotice({ tone: 'error', message: msg, reference });
+          showToast(msg);
+          return;
+        }
+
+        if (body.verified) {
+          await loadUserData();
+          onRefreshProfile();
+          const activeMsg = body.subscriptionActivated
+            ? `Payment ${reference} verified. ${body.planName || 'Subscription'} is now active.`
+            : `Payment ${reference} verified (${body.status || 'verified'}), but subscription sync requires server Firebase Admin credentials: ${body.firestoreSyncError || 'unavailable'}.`;
+          setPaymentNotice({
+            tone: body.subscriptionActivated ? 'success' : 'pending',
+            message: activeMsg,
+            reference,
+          });
+          showToast(activeMsg);
+        } else if (body.status === 'pending') {
+          const msg = `Transaction ${reference} is still pending confirmation from Paystack.`;
+          setPaymentNotice({ tone: 'pending', message: msg, reference });
+          showToast(msg);
+        } else {
+          const msg = `Transaction ${reference} was not completed (status: ${body.status || 'failed'}). Subscription was not activated.`;
+          setPaymentNotice({ tone: 'error', message: msg, reference });
+          showToast(msg);
+        }
+      } catch {
+        const msg = `Network error while verifying payment reference ${reference}.`;
+        setPaymentNotice({ tone: 'error', message: msg, reference });
+        showToast(msg);
+      } finally {
+        setVerifyingRef(null);
+      }
+    },
+    [loadUserData, onRefreshProfile],
+  );
+
+  useEffect(() => {
+    if (!pendingPaymentRef || handledPaymentRefs.current.has(pendingPaymentRef)) return;
+    handledPaymentRefs.current.add(pendingPaymentRef);
+    setView('subscription');
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('payment_ref');
+      url.searchParams.delete('trxref');
+      url.searchParams.delete('reference');
+      window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+    } catch {
+      // ignore URL cleanup errors
+    }
+    void verifyPaymentReference(pendingPaymentRef).finally(() => {
+      onPaymentRefHandled?.();
+    });
+  }, [pendingPaymentRef, verifyPaymentReference, onPaymentRefHandled]);
+
   const handleSubscribe = async (plan: SubscriptionPlan) => {
     setCheckoutBusy(true);
     try {
       const authHeaders = await getAuthHeaders();
-      const res = await fetch('/api/payments/initialize', {
+      const endpoint = '/api/payments/initialize';
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
@@ -450,17 +550,14 @@ export const PortalApp: React.FC<PortalAppProps> = ({
           planName: plan.name,
         }),
       });
-      const data = (await res.json()) as {
+      const { parseApiJsonResponse } = await import('../lib/apiClient');
+      const data = await parseApiJsonResponse<{
         configured?: boolean;
         reference?: string;
         authorizationUrl?: string;
         message?: string;
         error?: string;
-      };
-      if (!res.ok) {
-        showToast(data.error || 'Unable to start checkout.');
-        return;
-      }
+      }>(res, endpoint);
       const reference = data.reference || `VE-${Date.now()}`;
       await createCheckoutIntent({
         userId: profile.uid,
@@ -479,8 +576,8 @@ export const PortalApp: React.FC<PortalAppProps> = ({
           data.message || `Checkout reference ${reference} recorded as pending awaiting verification.`,
         );
       }
-    } catch {
-      showToast('Could not contact payment service. Please try again.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not contact payment service. Please try again.');
     } finally {
       setCheckoutBusy(false);
     }
@@ -1863,6 +1960,30 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                   })}
                 </div>
 
+                {paymentNotice && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs ${
+                      paymentNotice.tone === 'success'
+                        ? 'border-[#4EA87C]/35 bg-[#13261D] text-[#B9E6CF]'
+                        : paymentNotice.tone === 'pending'
+                          ? 'border-[#D9A44A]/35 bg-[#2A2112] text-[#F2D399]'
+                          : 'border-[#C76E60]/35 bg-[#2C1714] text-[#F2B5AC]'
+                    }`}
+                  >
+                    <span>{paymentNotice.message}</span>
+                    {paymentNotice.reference && paymentNotice.tone === 'pending' && (
+                      <button
+                        type="button"
+                        disabled={verifyingRef === paymentNotice.reference}
+                        onClick={() => void verifyPaymentReference(paymentNotice.reference!)}
+                        className="ve-btn-ghost rounded-full px-3 py-1 text-[11px] font-medium cursor-pointer"
+                      >
+                        {verifyingRef === paymentNotice.reference ? 'Verifying...' : 'Re-check Status'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {subscriptions.length > 0 && (
                   <div className="ve-obsidian-card rounded-2xl p-6">
                     <h2 className="font-display text-sm font-semibold text-[#F5F2EA]">Subscription History</h2>
@@ -1872,9 +1993,21 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                           <span className="font-medium text-[#F5F2EA]">
                             {s.planName} · <span className="font-mono text-[#A6A198]">{s.paymentRef}</span>
                           </span>
-                          <span className="font-mono text-[#E2C98E] tabular-nums">
-                            {formatNgn(s.amountNgn)} · <span className="text-[#A6A198]">{s.status}</span>
-                          </span>
+                          <div className="flex items-center gap-2.5">
+                            <span className="font-mono text-[#E2C98E] tabular-nums">
+                              {formatNgn(s.amountNgn)} · <span className="text-[#A6A198]">{s.status}</span>
+                            </span>
+                            {s.status === 'pending' && s.paymentRef && (
+                              <button
+                                type="button"
+                                disabled={verifyingRef === s.paymentRef}
+                                onClick={() => void verifyPaymentReference(s.paymentRef)}
+                                className="ve-btn-ghost rounded-full px-2.5 py-1 text-[10px] font-medium cursor-pointer"
+                              >
+                                {verifyingRef === s.paymentRef ? 'Checking...' : 'Verify'}
+                              </button>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>

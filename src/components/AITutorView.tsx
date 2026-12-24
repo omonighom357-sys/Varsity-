@@ -273,15 +273,13 @@ export const AITutorView: React.FC<AITutorViewProps> = ({
           messages: conversationForApi,
         }),
       });
-      const data = (await res.json()) as { reply?: string; error?: string; code?: string };
-      if (!res.ok || !data.reply) {
-        if (res.status === 401) {
-          setErrorMsg('Please sign in again to continue using the AI Academic Tutor.');
-        } else if (res.status === 403 && data.code === 'SUBSCRIPTION_EXPIRED') {
-          setErrorMsg('Your subscription has expired. Renew your plan to continue using the AI Tutor.');
-        } else {
-          setErrorMsg(data.error || 'Could not reach the tutor right now. Please try again.');
-        }
+      const { ApiHttpError, ApiResponseParseError, parseApiJsonResponse } = await import('../lib/apiClient');
+      const data = await parseApiJsonResponse<{ reply?: string; error?: string; code?: string }>(
+        res,
+        '/api/ai-tutor',
+      );
+      if (!data.reply) {
+        setErrorMsg('Could not reach the tutor right now. Please try again.');
         return;
       }
       const replyMsg: TutorMessage = {
@@ -297,8 +295,21 @@ export const AITutorView: React.FC<AITutorViewProps> = ({
             : t,
         ),
       );
-    } catch {
-      setErrorMsg('Network issue while contacting the AI Tutor. Please check your connection and try again.');
+    } catch (err) {
+      const { ApiHttpError, ApiResponseParseError } = await import('../lib/apiClient');
+      if (err instanceof ApiHttpError) {
+        if (err.status === 401) {
+          setErrorMsg('Please sign in again to continue using the AI Academic Tutor.');
+        } else if (err.status === 403 && err.code === 'SUBSCRIPTION_EXPIRED') {
+          setErrorMsg('Your subscription has expired. Renew your plan to continue using the AI Tutor.');
+        } else {
+          setErrorMsg(err.message || 'Could not reach the tutor right now. Please try again.');
+        }
+      } else if (err instanceof ApiResponseParseError) {
+        setErrorMsg(err.message);
+      } else {
+        setErrorMsg('Network issue while contacting the AI Tutor. Please check your connection and try again.');
+      }
     } finally {
       setLoading(false);
     }

@@ -11,6 +11,11 @@ import type {
   SubscriptionRecord,
   UserProfile,
 } from '../src/types.ts';
+import {
+  getFirebaseAdminDiagnostics,
+  TokenRevokedError,
+  verifyIdTokenViaAdminSdk,
+} from './firebaseAdmin.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,13 +37,13 @@ function loadFirebaseConfig(): FirebaseAppletConfig {
     );
     const parsed = JSON.parse(raw) as Partial<FirebaseAppletConfig>;
     return {
-      projectId: parsed.projectId || process.env.FIREBASE_PROJECT_ID || '',
-      firestoreDatabaseId: parsed.firestoreDatabaseId || '(default)',
+      projectId: process.env.FIREBASE_PROJECT_ID?.trim() || parsed.projectId || '',
+      firestoreDatabaseId: process.env.FIRESTORE_DATABASE_ID?.trim() || parsed.firestoreDatabaseId || '(default)',
     };
   } catch {
     return {
-      projectId: process.env.FIREBASE_PROJECT_ID || '',
-      firestoreDatabaseId: process.env.FIRESTORE_DATABASE_ID || '(default)',
+      projectId: process.env.FIREBASE_PROJECT_ID?.trim() || '',
+      firestoreDatabaseId: process.env.FIRESTORE_DATABASE_ID?.trim() || '(default)',
     };
   }
 }
@@ -55,6 +60,7 @@ export interface VerifiedFirebaseToken {
   exp: number;
   iat: number;
   authTime?: number;
+  revocationChecked?: boolean;
 }
 
 export function getFirebaseAdminConfigStatus(env: NodeJS.ProcessEnv = process.env): {
@@ -62,17 +68,11 @@ export function getFirebaseAdminConfigStatus(env: NodeJS.ProcessEnv = process.en
   revocationCheckSupported: boolean;
   blocker: string | null;
 } {
-  const hasFile = Boolean(env.GOOGLE_APPLICATION_CREDENTIALS?.trim());
-  const hasEnv = Boolean(
-    env.FIREBASE_ADMIN_CLIENT_EMAIL?.trim() && env.FIREBASE_ADMIN_PRIVATE_KEY?.trim(),
-  );
-  const configured = hasFile || hasEnv;
+  const diag = getFirebaseAdminDiagnostics(env);
   return {
-    configured,
-    revocationCheckSupported: false,
-    blocker: configured
-      ? 'firebase-admin SDK is not installed; server verifies RS256 ID token signatures against Google public certificates.'
-      : 'GOOGLE_APPLICATION_CREDENTIALS (or FIREBASE_ADMIN_CLIENT_EMAIL/PRIVATE_KEY) not set; server cannot run Admin revocation checks.',
+    configured: diag.configured,
+    revocationCheckSupported: diag.revocationCheckSupported,
+    blocker: diag.blocker,
   };
 }
 
@@ -88,11 +88,29 @@ async function fetchGoogleCerts(): Promise<Record<string, string>> {
   if (certCache && certCache.expiresAtMs > now) {
     return certCache.certs;
   }
-  const res = await fetch(GOOGLE_CERTS_URL);
+  let res: Response;
+  try {
+    res = await fetch(GOOGLE_CERTS_URL, {
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch (err) {
+    throw new Error(
+      `Unable to contact Firebase signing certificate service: ${err instanceof Error ? err.message : 'network error'}`,
+    );
+  }
   if (!res.ok) {
     throw new Error(`Unable to fetch Firebase public signing certificates (HTTP ${res.status}).`);
   }
-  const certs = (await res.json()) as Record<string, string>;
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    throw new Error('Firebase signing certificate endpoint returned HTML instead of JSON.');
+  }
+  let certs: Record<string, string>;
+  try {
+    certs = (await res.json()) as Record<string, string>;
+  } catch {
+    throw new Error('Firebase signing certificate endpoint returned invalid JSON.');
+  }
   const cacheControl = res.headers.get('cache-control') || '';
   const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
   const ttlSeconds = maxAgeMatch ? Math.min(3600, Math.max(60, Number(maxAgeMatch[1]))) : 3600;
@@ -180,6 +198,7 @@ export function verifyFirebaseIdTokenWithCerts(
     exp,
     iat,
     authTime,
+    revocationChecked: typeof options?.revokedBeforeSec === 'number',
   };
 }
 
@@ -192,6 +211,40 @@ export async function verifyFirebaseIdToken(
     revokedBeforeSec?: number;
   },
 ): Promise<VerifiedFirebaseToken> {
+  // When Admin SDK is configured and no custom certProvider override is passed, enforce checkRevoked
+  if (!options?.certProvider && !options?.projectId) {
+    const adminResult = await verifyIdTokenViaAdminSdk(token, {
+      checkRevoked: process.env.FIREBASE_CHECK_REVOKED !== 'false',
+    });
+    if (adminResult) {
+      const d = adminResult.decoded;
+      if (
+        typeof options?.revokedBeforeSec === 'number' &&
+        typeof d.auth_time === 'number' &&
+        d.auth_time < options.revokedBeforeSec
+      ) {
+        throw new TokenRevokedError();
+      }
+      return {
+        uid: d.uid,
+        email: typeof d.email === 'string' ? d.email : '',
+        emailVerified: d.email_verified === true,
+        name: typeof d.name === 'string' ? d.name : undefined,
+        aud: typeof d.aud === 'string' ? d.aud : FIREBASE_CONFIG.projectId,
+        iss: typeof d.iss === 'string' ? d.iss : '',
+        exp: typeof d.exp === 'number' ? d.exp : 0,
+        iat: typeof d.iat === 'number' ? d.iat : 0,
+        authTime: typeof d.auth_time === 'number' ? d.auth_time : undefined,
+        revocationChecked: adminResult.revocationChecked,
+      };
+    }
+    if (process.env.REQUIRE_AUTH_REVOCATION_CHECK === 'true') {
+      throw new Error(
+        'Server token revocation checking is required (REQUIRE_AUTH_REVOCATION_CHECK=true), but Firebase Admin credentials are not configured.',
+      );
+    }
+  }
+
   const certs = options?.certProvider ? await options.certProvider() : await fetchGoogleCerts();
   return verifyFirebaseIdTokenWithCerts(
     token,
@@ -250,36 +303,59 @@ export async function fetchFirestoreDocAsUser<T>(
   docId: string,
   idToken: string | null,
 ): Promise<T | null> {
-  if (!/^[a-zA-Z0-9_\-]+$/.test(collectionName) || !/^[a-zA-Z0-9_\-]+$/.test(docId)) {
+  if (
+    !FIREBASE_CONFIG.projectId ||
+    !/^[a-zA-Z0-9_\-]+$/.test(collectionName) ||
+    !/^[a-zA-Z0-9_\-]+$/.test(docId)
+  ) {
     return null;
   }
   const url = `${firestoreBaseUrl()}/${collectionName}/${encodeURIComponent(docId)}`;
   const headers: Record<string, string> = {};
   if (idToken) headers.Authorization = `Bearer ${idToken}`;
-  const res = await fetch(url, { headers });
-  if (res.status === 404 || res.status === 403) return null;
-  if (!res.ok) return null;
-  const body = (await res.json()) as { fields?: Record<string, Record<string, unknown>> };
-  return decodeFirestoreDoc<T>(body);
+  try {
+    const res = await fetch(url, {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.status === 404 || res.status === 403 || !res.ok) return null;
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html')) return null;
+    const body = (await res.json()) as { fields?: Record<string, Record<string, unknown>> };
+    return decodeFirestoreDoc<T>(body);
+  } catch {
+    return null;
+  }
 }
 
 export async function runFirestoreQueryAsUser<T>(
   structuredQuery: Record<string, unknown>,
   idToken: string | null,
 ): Promise<T[]> {
+  if (!FIREBASE_CONFIG.projectId) {
+    return [];
+  }
   const url = `${firestoreBaseUrl()}:runQuery`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (idToken) headers.Authorization = `Bearer ${idToken}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ structuredQuery }),
-  });
-  if (!res.ok) return [];
-  const rows = (await res.json()) as Array<{ document?: { fields?: Record<string, Record<string, unknown>> } }>;
-  return rows
-    .map((r) => decodeFirestoreDoc<T>(r.document ?? null))
-    .filter((item): item is T => item !== null);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ structuredQuery }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return [];
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html')) return [];
+    const rows = (await res.json()) as Array<{ document?: { fields?: Record<string, Record<string, unknown>> } }>;
+    if (!Array.isArray(rows)) return [];
+    return rows
+      .map((r) => decodeFirestoreDoc<T>(r.document ?? null))
+      .filter((item): item is T => item !== null);
+  } catch {
+    return [];
+  }
 }
 
 export interface CallerEntitlementContext {

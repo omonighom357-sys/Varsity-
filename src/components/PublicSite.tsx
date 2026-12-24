@@ -232,7 +232,14 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
               role="alert"
               className="flex flex-col gap-3 rounded-xl border border-[#B83A3A]/45 bg-[#1B1010] px-4 py-3.5 text-sm text-[#F5C6C6] sm:flex-row sm:items-center sm:justify-between"
             >
-              <span>{authError}</span>
+              <div className="space-y-1">
+                <span>{authError}</span>
+                {authDiagnostic?.code === 'auth/unauthorized-domain' && authDiagnostic.hostname && (
+                  <p className="font-mono text-[11px] text-[#E2C98E]">
+                    Active web address: {authDiagnostic.hostname}
+                  </p>
+                )}
+              </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {authDiagnostic?.offerPopupFallback && (
                   <button

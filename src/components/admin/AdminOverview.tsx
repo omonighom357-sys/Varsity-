@@ -102,10 +102,12 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
     let active = true;
     const start = performance.now();
     fetch('/api/health')
-      .then((res) => {
+      .then(async (res) => {
+        const { parseApiJsonResponse } = await import('../../lib/apiClient');
+        const body = await parseApiJsonResponse<{ ok?: boolean }>(res, '/api/health');
         if (!active) return;
         setApiHealth({
-          status: res.ok ? 'ok' : 'error',
+          status: body.ok ? 'ok' : 'error',
           latencyMs: Math.round(performance.now() - start),
         });
       })

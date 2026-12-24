@@ -1,12 +1,18 @@
+import Hls from 'hls.js';
+
 /**
- * Honest browser HLS playback capability checks.
- * Never claims HLS works in browsers that lack native MPEG-URL playback without an HLS engine.
+ * Browser HLS playback capability checks with real hls.js MSE support.
+ * Distinguishes Safari/WebKit native HLS, hls.js MSE playback, direct MP4/embed, and unsupported browsers.
  */
+
+export type MediaPlaybackEngine = 'native' | 'hls.js' | 'direct' | 'embed' | 'unsupported';
 
 export interface MediaPlaybackCompatibility {
   isHls: boolean;
   canPlayDirectly: boolean;
   requiresHlsEngine: boolean;
+  hlsJsSupported: boolean;
+  playbackEngine: MediaPlaybackEngine;
   message: string | null;
 }
 
@@ -27,26 +33,83 @@ export function canBrowserPlayHlsNatively(): boolean {
   return support === 'probably' || support === 'maybe';
 }
 
+export function canUseHlsJs(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return typeof Hls?.isSupported === 'function' && Hls.isSupported();
+  } catch {
+    return false;
+  }
+}
+
 export function detectMediaPlaybackCompatibility(
   playbackUrl: string | null | undefined,
   provider?: string,
+  options?: { nativeSupported?: boolean; hlsJsSupported?: boolean },
 ): MediaPlaybackCompatibility {
-  if (!playbackUrl || provider === 'external_embed') {
-    return { isHls: false, canPlayDirectly: Boolean(playbackUrl), requiresHlsEngine: false, message: null };
+  if (!playbackUrl) {
+    return {
+      isHls: false,
+      canPlayDirectly: false,
+      requiresHlsEngine: false,
+      hlsJsSupported: false,
+      playbackEngine: 'unsupported',
+      message: null,
+    };
+  }
+  if (provider === 'external_embed') {
+    return {
+      isHls: false,
+      canPlayDirectly: true,
+      requiresHlsEngine: false,
+      hlsJsSupported: false,
+      playbackEngine: 'embed',
+      message: null,
+    };
   }
   const hls = isHlsStreamUrl(playbackUrl);
   if (!hls) {
-    return { isHls: false, canPlayDirectly: true, requiresHlsEngine: false, message: null };
+    return {
+      isHls: false,
+      canPlayDirectly: true,
+      requiresHlsEngine: false,
+      hlsJsSupported: false,
+      playbackEngine: 'direct',
+      message: null,
+    };
   }
-  const native = canBrowserPlayHlsNatively();
+
+  const native = options?.nativeSupported ?? canBrowserPlayHlsNatively();
   if (native) {
-    return { isHls: true, canPlayDirectly: true, requiresHlsEngine: false, message: null };
+    return {
+      isHls: true,
+      canPlayDirectly: true,
+      requiresHlsEngine: false,
+      hlsJsSupported: false,
+      playbackEngine: 'native',
+      message: null,
+    };
   }
+
+  const hlsJs = options?.hlsJsSupported ?? canUseHlsJs();
+  if (hlsJs) {
+    return {
+      isHls: true,
+      canPlayDirectly: true,
+      requiresHlsEngine: true,
+      hlsJsSupported: true,
+      playbackEngine: 'hls.js',
+      message: null,
+    };
+  }
+
   return {
     isHls: true,
     canPlayDirectly: false,
     requiresHlsEngine: true,
+    hlsJsSupported: false,
+    playbackEngine: 'unsupported',
     message:
-      'This browser does not support native HLS (.m3u8) video playback without an external player engine (e.g., hls.js or a provider embed). Open this session in Safari or ask your instructor for an embed/MP4 replay.',
+      'This browser supports neither native HLS (.m3u8) nor MediaSource Extensions for hls.js. Open this session in a modern browser or ask your instructor for an embed/MP4 replay.',
   };
 }

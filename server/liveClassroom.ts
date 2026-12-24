@@ -11,7 +11,13 @@ import type {
   LiveSession,
   PlanTier,
 } from '../src/types.ts';
-import { readJsonStore, removeJsonStore, resolveStorePath, writeJsonStoreAtomic } from './durableStore.ts';
+import {
+  getActiveRedisAdapter,
+  readJsonStore,
+  removeJsonStore,
+  resolveStorePath,
+  writeJsonStoreAtomic,
+} from './durableStore.ts';
 import { resolveSessionSecret } from './examSession.ts';
 
 export const DEFAULT_PARTICIPATION: LiveParticipationSettings = {
@@ -169,7 +175,18 @@ function ensureClassroomLoaded(): void {
   if (sessionStore.size === 0) seedDefaultSessions();
 }
 
+const INSTANCE_ID = crypto.randomBytes(6).toString('hex');
+const HEARTBEAT_FLUSH_DEBOUNCE_MS = 5_000;
+const HEARTBEAT_FLUSH_BATCH_THRESHOLD = 100;
+let pendingFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let dirtyHeartbeatCount = 0;
+
 function flushClassroom(): void {
+  if (pendingFlushTimer) {
+    clearTimeout(pendingFlushTimer);
+    pendingFlushTimer = null;
+  }
+  dirtyHeartbeatCount = 0;
   const payload: SerializedClassroomStore = {
     sessions: Array.from(sessionStore.values()),
     messages: Array.from(messageStore.entries()),
@@ -179,7 +196,39 @@ function flushClassroom(): void {
   writeJsonStoreAtomic(classroomStorePath, payload);
 }
 
+function scheduleAttendanceFlush(): void {
+  dirtyHeartbeatCount += 1;
+  if (dirtyHeartbeatCount >= HEARTBEAT_FLUSH_BATCH_THRESHOLD) {
+    flushClassroom();
+    return;
+  }
+  if (!pendingFlushTimer) {
+    pendingFlushTimer = setTimeout(() => {
+      pendingFlushTimer = null;
+      if (dirtyHeartbeatCount > 0) {
+        flushClassroom();
+      }
+    }, HEARTBEAT_FLUSH_DEBOUNCE_MS);
+    pendingFlushTimer.unref?.();
+  }
+}
+
+export function flushPendingAttendanceNow(): void {
+  if (dirtyHeartbeatCount > 0 || pendingFlushTimer) {
+    flushClassroom();
+  }
+}
+
+export function getPendingAttendanceFlushCountForTests(): number {
+  return dirtyHeartbeatCount;
+}
+
 export function configureLiveClassroomStoreForTests(customPath: string): void {
+  if (pendingFlushTimer) {
+    clearTimeout(pendingFlushTimer);
+    pendingFlushTimer = null;
+  }
+  dirtyHeartbeatCount = 0;
   classroomStorePath = customPath;
   sessionStore.clear();
   messageStore.clear();
@@ -191,6 +240,7 @@ export function configureLiveClassroomStoreForTests(customPath: string): void {
 }
 
 export function reloadLiveClassroomStoreForTests(): void {
+  flushPendingAttendanceNow();
   sessionStore.clear();
   messageStore.clear();
   attendanceStore.clear();
@@ -200,6 +250,11 @@ export function reloadLiveClassroomStoreForTests(): void {
 }
 
 export function resetLiveClassroomStoreForTests(): void {
+  if (pendingFlushTimer) {
+    clearTimeout(pendingFlushTimer);
+    pendingFlushTimer = null;
+  }
+  dirtyHeartbeatCount = 0;
   sessionStore.clear();
   messageStore.clear();
   attendanceStore.clear();
@@ -225,12 +280,14 @@ export function getProviderConfigurationStatus() {
     process.env.MUX_TOKEN_ID?.trim() &&
       process.env.MUX_TOKEN_SECRET?.trim(),
   );
+  const anyProviderConfigured = livekitConfigured || cloudflareStreamConfigured || muxConfigured;
 
   return {
     livekitConfigured,
     cloudflareStreamConfigured,
     muxConfigured,
-    anyProviderConfigured: livekitConfigured || cloudflareStreamConfigured || muxConfigured,
+    anyProviderConfigured,
+    infrastructureState: anyProviderConfigured ? ('configured' as const) : ('unavailable' as const),
     recommendedArchitecture: 'one_to_many_hls_cdn',
   };
 }
@@ -636,6 +693,9 @@ export function recordAttendanceJoin(
   map.set(userId, rec);
   computeActiveViewerCount(sessionId, nowMs);
   flushClassroom();
+  void getActiveRedisAdapter()
+    .recordLiveViewerHeartbeat(sessionId, userId, nowMs, ACTIVE_VIEWER_WINDOW_MS)
+    .catch(() => {});
   broadcastRoomEvent(sessionId, 'audience:updated', {
     sessionId,
     activeViewerCount: computeActiveViewerCount(sessionId, nowMs),
@@ -660,7 +720,11 @@ export function recordAttendanceHeartbeat(
   rec.accumulatedMs += delta;
   rec.lastSeenAtMs = nowMs;
   computeActiveViewerCount(sessionId, nowMs);
-  flushClassroom();
+  // Debounced/batched persistence avoids synchronous full-store JSON writes on every viewer heartbeat
+  scheduleAttendanceFlush();
+  void getActiveRedisAdapter()
+    .recordLiveViewerHeartbeat(sessionId, userId, nowMs, ACTIVE_VIEWER_WINDOW_MS)
+    .catch(() => {});
   return toPublicAttendance(rec);
 }
 
@@ -681,6 +745,7 @@ export function recordAttendanceLeave(
     rec.segmentStartMs = null;
     rec.active = false;
     flushClassroom();
+    void getActiveRedisAdapter().removeLiveViewer(sessionId, userId).catch(() => {});
     broadcastRoomEvent(sessionId, 'audience:updated', {
       sessionId,
       activeViewerCount: computeActiveViewerCount(sessionId, nowMs),
@@ -977,32 +1042,39 @@ export function getAuthorizedRecording(
 export function getAuthorizedPlaybackInfo(session: InternalLiveSession): {
   provider: LiveBroadcastProvider;
   configured: boolean;
+  infrastructureState: 'operational' | 'configured' | 'unavailable';
   playbackUrl: string | null;
   statusMessage: string;
 } {
   const providerStatus = getProviderConfigurationStatus();
   if (session.privatePlaybackUrl && (session.broadcastProvider === 'hls' || session.broadcastProvider === 'external_embed')) {
+    const isOperational = session.status === 'live';
     return {
       provider: session.broadcastProvider,
       configured: true,
+      infrastructureState: isOperational ? 'operational' : 'configured',
       playbackUrl: session.privatePlaybackUrl,
-      statusMessage: 'Authorized one-to-many broadcast feed ready.',
+      statusMessage: isOperational
+        ? 'Broadcast stream operational and ready for playback.'
+        : 'Broadcast URL is configured and waiting for instructor to go live.',
     };
   }
   if (session.broadcastProvider === 'livekit' && providerStatus.livekitConfigured) {
     return {
       provider: 'livekit',
       configured: true,
+      infrastructureState: session.status === 'live' ? 'operational' : 'configured',
       playbackUrl: null,
-      statusMessage: 'LiveKit credentials detected (SDK token exchange required to render media).',
+      statusMessage: 'LiveKit credentials configured (interactive token channel ready).',
     };
   }
   return {
     provider: 'none',
     configured: false,
+    infrastructureState: 'unavailable',
     playbackUrl: null,
     statusMessage:
-      'Broadcast transport not configured yet. Moderated Q&A, announcements, attendance, and whiteboard remain live.',
+      'Broadcast transport unavailable (no stream URL or CDN provider configured). Moderated Q&A, announcements, attendance, and whiteboard remain live.',
   };
 }
 
@@ -1070,7 +1142,7 @@ export function addSseSubscriber(sessionId: string, res: Response): () => void {
   };
 }
 
-export function broadcastRoomEvent(sessionId: string, event: string, data: unknown): void {
+function deliverLocalRoomEvent(sessionId: string, event: string, data: unknown): void {
   const subs = sseSubscribers.get(sessionId);
   if (!subs || subs.size === 0) return;
   const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -1080,5 +1152,35 @@ export function broadcastRoomEvent(sessionId: string, event: string, data: unkno
     } catch {
       subs.delete(res);
     }
+  }
+}
+
+export async function initLiveClassroomRedisCoordination(): Promise<boolean> {
+  const redis = getActiveRedisAdapter();
+  if (!redis.isConnected()) return false;
+  return redis.subscribeToLiveEvents((sessionId, event, wrapped) => {
+    if (
+      wrapped &&
+      typeof wrapped === 'object' &&
+      'originInstance' in wrapped &&
+      'payload' in wrapped
+    ) {
+      const msg = wrapped as { originInstance: string; payload: unknown };
+      if (msg.originInstance === INSTANCE_ID) return;
+      deliverLocalRoomEvent(sessionId, event, msg.payload);
+    } else {
+      deliverLocalRoomEvent(sessionId, event, wrapped);
+    }
+  });
+}
+
+export function broadcastRoomEvent(sessionId: string, event: string, data: unknown): void {
+  deliverLocalRoomEvent(sessionId, event, data);
+  const redis = getActiveRedisAdapter();
+  if (redis.isConnected()) {
+    void redis.publishLiveEvent(sessionId, event, {
+      originInstance: INSTANCE_ID,
+      payload: data,
+    });
   }
 }

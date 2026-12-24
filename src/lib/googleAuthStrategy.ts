@@ -173,8 +173,9 @@ export function mapFirebaseAuthError(
     case 'auth/unauthorized-domain':
       return {
         code,
-        userMessage:
-          'Google sign-in is not yet enabled for this web address. Please try again later or contact support.',
+        userMessage: context.hostname
+          ? `Google sign-in is not yet enabled for this web address (${context.hostname}). Please try again later or contact support.`
+          : 'Google sign-in is not yet enabled for this web address. Please try again later or contact support.',
         developerDiagnostic: `Unauthorized OAuth domain "${host}". Add it in Firebase Console -> Authentication -> Settings -> Authorized domains.`,
         silent: false,
         canRetry: false,

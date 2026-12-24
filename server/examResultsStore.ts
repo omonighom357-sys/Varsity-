@@ -1,12 +1,16 @@
 import crypto from 'crypto';
 import type { GradedQuestionDetail } from '../src/types.ts';
-import { FIREBASE_CONFIG } from './auth.ts';
 import {
   readJsonStore,
   removeJsonStore,
   resolveStorePath,
   writeJsonStoreAtomic,
 } from './durableStore.ts';
+import {
+  syncExamAttemptViaAdmin,
+  type ExamAttemptAdminStoreTarget,
+  type FirestoreSyncOutcome,
+} from './firebaseAdmin.ts';
 
 export interface PersistedExamAttempt {
   attemptId: string;
@@ -127,71 +131,38 @@ export function getAuthorizedAttemptReview(params: {
   return { ok: true, review: safeReview };
 }
 
-function encodeFirestoreValue(val: unknown): Record<string, unknown> {
-  if (val === null || val === undefined) return { nullValue: null };
-  if (typeof val === 'boolean') return { booleanValue: val };
-  if (typeof val === 'number') {
-    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
-  }
-  if (typeof val === 'string') return { stringValue: val };
-  if (Array.isArray(val)) {
-    return { arrayValue: { values: val.map((item) => encodeFirestoreValue(item)) } };
-  }
-  if (typeof val === 'object') {
-    const fields: Record<string, Record<string, unknown>> = {};
-    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-      if (v !== undefined) fields[k] = encodeFirestoreValue(v);
-    }
-    return { mapValue: { fields } };
-  }
-  return { stringValue: String(val) };
-}
-
 /**
- * Best-effort server-initiated write of the immutable summary document into Firestore `exam_attempts`
- * using the caller's verified Firebase ID token. Question details/explanations are never written to Firestore.
+ * Trusted server-side Admin SDK write of the immutable summary document into Firestore `exam_attempts`.
+ * Satisfies firestore.rules:619 (`isAdmin()` only for creates), enforces caller UID ownership,
+ * strips question details/explanations, and returns honest failure diagnostics without masking errors.
  */
 export async function syncAttemptSummaryToFirestore(
   record: PersistedExamAttempt,
-  idToken: string,
-): Promise<boolean> {
-  if (!FIREBASE_CONFIG.projectId || !idToken) return false;
-  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_CONFIG.projectId)}/databases/${encodeURIComponent(FIREBASE_CONFIG.firestoreDatabaseId)}/documents`;
-  const url = `${baseUrl}/exam_attempts?documentId=${encodeURIComponent(record.attemptId)}`;
-
-  const fields: Record<string, Record<string, unknown>> = {
-    id: { stringValue: record.attemptId },
-    userId: { stringValue: record.userId },
-    examId: { stringValue: record.examId.slice(0, 128) },
-    examTitle: { stringValue: record.examTitle.slice(0, 160) },
-    subject: { stringValue: record.subject.slice(0, 80) },
-    score: encodeFirestoreValue(record.score),
-    maxScore: encodeFirestoreValue(record.maxScore),
-    percentage: encodeFirestoreValue(record.percentage),
-    correctCount: encodeFirestoreValue(record.correctCount),
-    incorrectCount: encodeFirestoreValue(record.incorrectCount),
-    unansweredCount: encodeFirestoreValue(record.unansweredCount),
-    durationUsedSeconds: encodeFirestoreValue(Math.min(86400, Math.max(0, record.durationUsedSeconds))),
-    status: { stringValue: 'completed' },
-    subjectBreakdown: encodeFirestoreValue(record.subjectBreakdown.slice(0, 20)),
-    topicBreakdown: encodeFirestoreValue(record.topicBreakdown.slice(0, 60)),
-    weakTopics: encodeFirestoreValue(record.weakTopics.slice(0, 20)),
-    submittedAt: { timestampValue: record.submittedAt },
-  };
-
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ fields }),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  callerUid: string,
+  options?: { target?: ExamAttemptAdminStoreTarget },
+): Promise<FirestoreSyncOutcome> {
+  return syncExamAttemptViaAdmin(
+    {
+      attemptId: record.attemptId,
+      userId: record.userId,
+      examId: record.examId,
+      examTitle: record.examTitle,
+      subject: record.subject,
+      score: record.score,
+      maxScore: record.maxScore,
+      percentage: record.percentage,
+      correctCount: record.correctCount,
+      incorrectCount: record.incorrectCount,
+      unansweredCount: record.unansweredCount,
+      durationUsedSeconds: record.durationUsedSeconds,
+      subjectBreakdown: record.subjectBreakdown,
+      topicBreakdown: record.topicBreakdown,
+      weakTopics: record.weakTopics,
+      submittedAt: record.submittedAt,
+    },
+    callerUid,
+    options,
+  );
 }
 
 export function configureExamResultsStoreForTests(customPath: string): void {

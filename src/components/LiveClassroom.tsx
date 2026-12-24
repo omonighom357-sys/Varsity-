@@ -21,6 +21,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import Hls from 'hls.js';
 import { canAccessLiveSession, formatRequiredPlanLabel, type EntitlementSnapshot } from '../lib/entitlements';
 import { getAuthHeaders } from '../lib/firebase';
 import { detectMediaPlaybackCompatibility } from '../lib/hlsSupport';
@@ -37,6 +38,7 @@ interface LiveClassroomProps {
 interface PlaybackState {
   provider: LiveBroadcastProvider;
   configured: boolean;
+  infrastructureState?: 'operational' | 'configured' | 'unavailable';
   playbackUrl: string | null;
   statusMessage: string;
 }
@@ -49,6 +51,99 @@ interface ReplayState {
   playbackUrl: string;
   provider: LiveBroadcastProvider;
 }
+
+interface HlsVideoStageProps {
+  src: string;
+  provider: LiveBroadcastProvider;
+  title: string;
+  autoPlay?: boolean;
+  onError: () => void;
+  className?: string;
+}
+
+const HlsVideoStage: React.FC<HlsVideoStageProps> = ({
+  src,
+  provider,
+  title,
+  autoPlay = false,
+  onError,
+  className = 'h-full w-full bg-black object-contain',
+}) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const compat = useMemo(() => detectMediaPlaybackCompatibility(src, provider), [src, provider]);
+
+  useEffect(() => {
+    if (provider === 'external_embed') return;
+    const video = videoRef.current;
+    if (!video || !src) return;
+
+    if (compat.playbackEngine === 'hls.js' && Hls.isSupported()) {
+      const hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: true,
+      });
+      let fatalRecoveryAttempted = false;
+      hls.loadSource(src);
+      hls.attachMedia(video);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (autoPlay) {
+          void video.play().catch(() => {});
+        }
+      });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (!data.fatal) return;
+        if (!fatalRecoveryAttempted && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          fatalRecoveryAttempted = true;
+          hls.startLoad();
+          return;
+        }
+        if (!fatalRecoveryAttempted && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          fatalRecoveryAttempted = true;
+          hls.recoverMediaError();
+          return;
+        }
+        onError();
+      });
+      return () => {
+        hls.destroy();
+      };
+    }
+
+    if (compat.playbackEngine === 'native' || compat.playbackEngine === 'direct') {
+      video.src = src;
+      if (autoPlay) {
+        void video.play().catch(() => {});
+      }
+      return () => {
+        video.removeAttribute('src');
+        video.load();
+      };
+    }
+  }, [src, provider, compat.playbackEngine, autoPlay, onError]);
+
+  if (provider === 'external_embed') {
+    return (
+      <iframe
+        src={src}
+        title={title}
+        className="h-full w-full border-0"
+        allow="autoplay; fullscreen; picture-in-picture"
+        sandbox="allow-scripts allow-same-origin allow-presentation"
+      />
+    );
+  }
+
+  return (
+    <video
+      ref={videoRef}
+      controls
+      playsInline
+      autoPlay={autoPlay}
+      onError={onError}
+      className={className}
+    />
+  );
+};
 
 type ConnStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'offline';
 
@@ -74,6 +169,7 @@ export const LiveClassroom: React.FC<LiveClassroomProps> = ({
   const [showWhiteboard, setShowWhiteboard] = useState(false);
   const [darkBoard, setDarkBoard] = useState(true);
   const [replay, setReplay] = useState<ReplayState | null>(null);
+  const [replayError, setReplayError] = useState(false);
   const [replayBusyId, setReplayBusyId] = useState<string | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
 
@@ -201,12 +297,14 @@ export const LiveClassroom: React.FC<LiveClassroomProps> = ({
     setJoiningId(session.id);
     try {
       const authHeaders = await getAuthHeaders();
-      const res = await fetch(`/api/live/sessions/${session.id}/join`, {
+      const endpoint = `/api/live/sessions/${session.id}/join`;
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({}),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const { ApiHttpError, ApiResponseParseError, parseApiJsonResponse } = await import('../lib/apiClient');
+      let data: {
         session?: LiveSession;
         playback?: PlaybackState;
         streamToken?: string;
@@ -214,14 +312,22 @@ export const LiveClassroom: React.FC<LiveClassroomProps> = ({
         error?: string;
         code?: string;
       };
-      if (!res.ok) {
-        setAccessNotice(
-          res.status === 401
-            ? 'Please sign in again to enter the live classroom.'
-            : data.code === 'SUBSCRIPTION_EXPIRED'
-              ? 'Your subscription has expired. Renew your plan to join live classrooms.'
-              : data.error || 'Your current plan does not include access to this live classroom.',
-        );
+      try {
+        data = await parseApiJsonResponse(res, endpoint);
+      } catch (err) {
+        if (err instanceof ApiHttpError) {
+          setAccessNotice(
+            err.status === 401
+              ? 'Please sign in again to enter the live classroom.'
+              : err.code === 'SUBSCRIPTION_EXPIRED'
+                ? 'Your subscription has expired. Renew your plan to join live classrooms.'
+                : err.message || 'Your current plan does not include access to this live classroom.',
+          );
+        } else if (err instanceof ApiResponseParseError) {
+          setAccessNotice(err.message);
+        } else {
+          setAccessNotice('Could not verify classroom access right now. Please check your connection and try again.');
+        }
         return;
       }
 
@@ -261,19 +367,22 @@ export const LiveClassroom: React.FC<LiveClassroomProps> = ({
     setReplayBusyId(session.id);
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch(`/api/live/sessions/${session.id}/recording`, { headers });
-      const data = (await res.json().catch(() => ({}))) as {
+      const endpoint = `/api/live/sessions/${session.id}/recording`;
+      const res = await fetch(endpoint, { headers });
+      const { parseApiJsonResponse } = await import('../lib/apiClient');
+      const data = await parseApiJsonResponse<{
         recording?: ReplayState;
         error?: string;
         code?: string;
-      };
-      if (!res.ok || !data.recording) {
-        setAccessNotice(data.error || 'Recording is not available for this session yet.');
+      }>(res, endpoint);
+      if (!data.recording) {
+        setAccessNotice('Recording is not available for this session yet.');
         return;
       }
+      setReplayError(false);
       setReplay(data.recording);
-    } catch {
-      setAccessNotice('Could not load classroom recording right now.');
+    } catch (err) {
+      setAccessNotice(err instanceof Error ? err.message : 'Could not load classroom recording right now.');
     } finally {
       setReplayBusyId(null);
     }
@@ -286,22 +395,20 @@ export const LiveClassroom: React.FC<LiveClassroomProps> = ({
     const kind = feedTab === 'qa' ? 'question' : 'chat';
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch(`/api/live/sessions/${activeSession.id}/messages`, {
+      const endpoint = `/api/live/sessions/${activeSession.id}/messages`;
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({ text: text.trim(), kind }),
       });
-      const data = (await res.json().catch(() => ({}))) as { message?: LiveMessage; error?: string };
-      if (!res.ok) {
-        setSendError(data.error || 'Message could not be sent.');
-        return;
-      }
+      const { parseApiJsonResponse } = await import('../lib/apiClient');
+      const data = await parseApiJsonResponse<{ message?: LiveMessage; error?: string }>(res, endpoint);
       setText('');
       if (data.message) {
         setMessages((prev) => (prev.some((m) => m.id === data.message!.id) ? prev : [...prev, data.message!]));
       }
-    } catch {
-      setSendError('Network error while sending message.');
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'Network error while sending message.');
     }
   };
 
@@ -454,22 +561,13 @@ export const LiveClassroom: React.FC<LiveClassroomProps> = ({
                 {(() => {
                   const mediaCompat = detectMediaPlaybackCompatibility(playback?.playbackUrl, playback?.provider);
                   if (playback?.configured && playback.playbackUrl && !mediaError && mediaCompat.canPlayDirectly) {
-                    return playback.provider === 'external_embed' ? (
-                      <iframe
+                    return (
+                      <HlsVideoStage
                         src={playback.playbackUrl}
+                        provider={playback.provider}
                         title={activeSession.title}
-                        className="h-full w-full border-0"
-                        allow="autoplay; fullscreen; picture-in-picture"
-                        sandbox="allow-scripts allow-same-origin allow-presentation"
-                      />
-                    ) : (
-                      <video
-                        src={playback.playbackUrl}
-                        controls
-                        playsInline
                         autoPlay
                         onError={() => setMediaError(true)}
-                        className="h-full w-full bg-black object-contain"
                       />
                     );
                   }
@@ -485,37 +583,44 @@ export const LiveClassroom: React.FC<LiveClassroomProps> = ({
                       <h2 className="mt-4 font-display text-lg font-semibold text-[#F5F2EA]">
                         {mediaError
                           ? 'Stream playback interrupted'
-                          : mediaCompat.requiresHlsEngine
-                            ? 'HLS playback requires player support'
+                          : mediaCompat.requiresHlsEngine && !mediaCompat.canPlayDirectly
+                            ? 'HLS playback requires browser MSE support'
                             : activeSession.status === 'ended'
                               ? 'This live session has ended'
-                              : 'Broadcast transport not configured'}
+                              : playback?.infrastructureState === 'configured'
+                                ? 'Broadcast configured — awaiting live signal'
+                                : 'Broadcast transport unavailable'}
                       </h2>
                       <p className="mt-2 max-w-md text-xs leading-relaxed text-[#A6A198]">
                         {mediaError
                           ? 'The video feed could not be loaded. Reconnect or try again in a moment.'
-                          : mediaCompat.requiresHlsEngine
+                          : mediaCompat.requiresHlsEngine && mediaCompat.message
                             ? mediaCompat.message
                             : playback?.statusMessage ||
                               'Moderated Q&A, instructor announcements, attendance tracking, and your local study whiteboard are active below.'}
                       </p>
-                    {mediaError && (
-                      <button
-                        type="button"
-                        onClick={() => setMediaError(false)}
-                        className="ve-btn-gold mt-4 inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold cursor-pointer"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" /> Retry Stream
-                      </button>
-                    )}
-                  </div>
+                      {mediaError && (
+                        <button
+                          type="button"
+                          onClick={() => setMediaError(false)}
+                          className="ve-btn-gold mt-4 inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold cursor-pointer"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" /> Retry Stream
+                        </button>
+                      )}
+                    </div>
                   );
                 })()}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] px-5 py-3 text-xs">
                 <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#A6A198]">
-                  One-to-Many Classroom · Status: {activeSession.status}
+                  One-to-Many Classroom · Status: {activeSession.status} · Media:{' '}
+                  {playback?.infrastructureState === 'operational'
+                    ? 'Operational'
+                    : playback?.infrastructureState === 'configured'
+                      ? 'Configured'
+                      : 'Unavailable'}
                 </span>
                 <button
                   type="button"
@@ -744,7 +849,10 @@ export const LiveClassroom: React.FC<LiveClassroomProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => setReplay(null)}
+              onClick={() => {
+                setReplay(null);
+                setReplayError(false);
+              }}
               aria-label="Close replay"
               className="ve-btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-full cursor-pointer"
             >
@@ -752,17 +860,29 @@ export const LiveClassroom: React.FC<LiveClassroomProps> = ({
             </button>
           </div>
           <div className="aspect-[16/9] w-full overflow-hidden rounded-2xl bg-black">
-            {replay.provider === 'external_embed' ? (
-              <iframe
-                src={replay.playbackUrl}
-                title={replay.recordingTitle}
-                className="h-full w-full border-0"
-                allow="autoplay; fullscreen; picture-in-picture"
-                sandbox="allow-scripts allow-same-origin allow-presentation"
-              />
-            ) : (
-              <video src={replay.playbackUrl} controls playsInline className="h-full w-full object-contain" />
-            )}
+            {(() => {
+              const replayCompat = detectMediaPlaybackCompatibility(replay.playbackUrl, replay.provider);
+              if (replayError || !replayCompat.canPlayDirectly) {
+                return (
+                  <div className="flex h-full w-full flex-col items-center justify-center p-6 text-center text-xs text-[#A6A198]">
+                    <AlertCircle className="mb-2 h-6 w-6 text-[#E2C98E]" />
+                    <p>
+                      {replayError
+                        ? 'Unable to load this recording right now. Please try again later.'
+                        : replayCompat.message || 'Replay stream could not be initialized.'}
+                    </p>
+                  </div>
+                );
+              }
+              return (
+                <HlsVideoStage
+                  src={replay.playbackUrl}
+                  provider={replay.provider}
+                  title={replay.recordingTitle}
+                  onError={() => setReplayError(true)}
+                />
+              );
+            })()}
           </div>
         </div>
       )}

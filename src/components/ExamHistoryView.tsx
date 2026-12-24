@@ -21,6 +21,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { ApiHttpError, ApiResponseParseError, parseApiJsonResponse } from '../lib/apiClient';
 import { formatDateShort, formatDuration } from '../lib/db';
 import { getAuthHeaders } from '../lib/firebase';
 import type { ExamAttemptRecord, Examination, GradedQuestionDetail } from '../types';
@@ -62,28 +63,25 @@ export const ExamHistoryView: React.FC<ExamHistoryViewProps> = ({
     setReviewErrors((prev) => ({ ...prev, [attemptId]: '' }));
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch(`/api/exams/attempts/${encodeURIComponent(attemptId)}/review`, {
-        headers,
-      });
-      if (!res.ok) {
-        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-        setReviewErrors((prev) => ({
-          ...prev,
-          [attemptId]:
-            res.status === 404
-              ? 'Detailed review is unavailable for this legacy attempt. Summary diagnostics remain preserved above.'
-              : errBody.error || 'Unable to load examination review from the server.',
-        }));
-        return;
-      }
-      const data = (await res.json()) as ServerReviewPayload;
+      const endpoint = `/api/exams/attempts/${encodeURIComponent(attemptId)}/review`;
+      const res = await fetch(endpoint, { headers });
+      const data = await parseApiJsonResponse<ServerReviewPayload>(res, endpoint);
       if (Array.isArray(data?.details)) {
         setReviewData((prev) => ({ ...prev, [attemptId]: data }));
       }
-    } catch {
+    } catch (err) {
+      let msg = 'Network error retrieving review details from the server.';
+      if (err instanceof ApiHttpError) {
+        msg =
+          err.status === 404
+            ? 'Detailed review is unavailable for this legacy attempt. Summary diagnostics remain preserved above.'
+            : err.message || 'Unable to load examination review from the server.';
+      } else if (err instanceof ApiResponseParseError) {
+        msg = err.message;
+      }
       setReviewErrors((prev) => ({
         ...prev,
-        [attemptId]: 'Network error retrieving review details from the server.',
+        [attemptId]: msg,
       }));
     } finally {
       setReviewLoading((prev) => ({ ...prev, [attemptId]: false }));

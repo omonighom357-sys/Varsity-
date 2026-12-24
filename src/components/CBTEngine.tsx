@@ -17,6 +17,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { parseApiJsonResponse, ApiHttpError } from '../lib/apiClient';
 import { formatDuration } from '../lib/db';
 import { getAuthHeaders } from '../lib/firebase';
 import type { ExamSubmissionResult, PublicQuestion } from '../types';
@@ -142,7 +143,8 @@ export const CBTEngine: React.FC<CBTEngineProps> = ({ examId, userId, onExit, on
 
       try {
         const authHeaders = await getAuthHeaders();
-        const res = await fetch('/api/exams/submit', {
+        const endpoint = '/api/exams/submit';
+        const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
@@ -154,12 +156,7 @@ export const CBTEngine: React.FC<CBTEngineProps> = ({ examId, userId, onExit, on
             sessionToken: targetToken || undefined,
           }),
         });
-        if (!res.ok) {
-          const errBody = await res.json().catch(() => ({}));
-          throw new Error((errBody as { error?: string }).error || 'Failed to submit examination.');
-        }
-
-        const graded = (await res.json()) as ExamSubmissionResult;
+        const graded = await parseApiJsonResponse<ExamSubmissionResult>(res, endpoint);
         setResult(graded);
         clearSavedSession();
 
@@ -242,31 +239,32 @@ export const CBTEngine: React.FC<CBTEngineProps> = ({ examId, userId, onExit, on
       // No active session: fetch metadata preview WITHOUT starting the countdown clock
       try {
         const authHeaders = await getAuthHeaders();
-        const res = await fetch(`/api/exams/${encodeURIComponent(examId)}/paper`, {
+        const endpoint = `/api/exams/${encodeURIComponent(examId)}/paper`;
+        const res = await fetch(endpoint, {
           headers: authHeaders,
         });
-        if (!res.ok) {
-          const errBody = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
-          if (res.status === 401) {
-            throw new Error(errBody.error || 'Please sign in to access this examination.');
-          }
-          if (res.status === 403) {
-            throw new Error(
-              errBody.code === 'SUBSCRIPTION_EXPIRED'
-                ? 'Your subscription has expired. Renew your plan to unlock this examination.'
-                : errBody.error || 'Your current plan does not include access to this examination.',
-            );
-          }
-          throw new Error(errBody.error || 'Could not load examination paper.');
-        }
-        const data = (await res.json()) as PaperPayload;
+        const data = await parseApiJsonResponse<PaperPayload>(res, endpoint);
         if (!active) return;
         setPaper(data);
         setRemainingSeconds(data.durationMinutes * 60);
         setStage('instructions');
       } catch (err) {
         if (!active) return;
-        setErrorMsg(err instanceof Error ? err.message : 'Unable to fetch exam.');
+        if (err instanceof ApiHttpError) {
+          if (err.status === 401) {
+            setErrorMsg(err.message || 'Please sign in to access this examination.');
+          } else if (err.status === 403) {
+            setErrorMsg(
+              err.code === 'SUBSCRIPTION_EXPIRED'
+                ? 'Your subscription has expired. Renew your plan to unlock this examination.'
+                : err.message || 'Your current plan does not include access to this examination.',
+            );
+          } else {
+            setErrorMsg(err.message || 'Could not load examination paper.');
+          }
+        } else {
+          setErrorMsg(err instanceof Error ? err.message : 'Unable to fetch exam.');
+        }
         setStage('error');
       }
     };
@@ -283,16 +281,13 @@ export const CBTEngine: React.FC<CBTEngineProps> = ({ examId, userId, onExit, on
     setStage('starting');
     try {
       const authHeaders = await getAuthHeaders();
-      const res = await fetch(`/api/exams/${encodeURIComponent(examId)}/start`, {
+      const endpoint = `/api/exams/${encodeURIComponent(examId)}/start`;
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({}),
       });
-      if (!res.ok) {
-        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errBody.error || 'Unable to start examination session.');
-      }
-      const data = (await res.json()) as StartSessionPayload;
+      const data = await parseApiJsonResponse<StartSessionPayload>(res, endpoint);
       const loadedPaper: PaperPayload = {
         examId: data.examId,
         title: data.title,

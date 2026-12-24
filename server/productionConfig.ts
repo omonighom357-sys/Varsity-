@@ -69,7 +69,8 @@ export function validateProductionConfig(
   const hasAdminFile = isNonEmpty(env.GOOGLE_APPLICATION_CREDENTIALS);
   const hasAdminEnv =
     isNonEmpty(env.FIREBASE_ADMIN_CLIENT_EMAIL) && isNonEmpty(env.FIREBASE_ADMIN_PRIVATE_KEY);
-  const firebaseAdminConfigured = hasAdminFile || hasAdminEnv;
+  const hasAdminAdc = env.FIREBASE_ADMIN_USE_ADC === 'true';
+  const firebaseAdminConfigured = hasAdminFile || hasAdminEnv || hasAdminAdc;
 
   const allowedOrigins = parseAllowedOrigins(env.ALLOWED_ORIGINS);
   const cloudflareStream =
@@ -82,8 +83,12 @@ export function validateProductionConfig(
   const anyStreaming = cloudflareStream || mux || livekit;
 
   const externalAdapters = inspectExternalAdapters(env);
-  const pgReady = externalAdapters.some((a) => a.name === 'postgresql' && a.configured && a.driverInstalled);
-  const redisReady = externalAdapters.some((a) => a.name === 'redis' && a.configured && a.driverInstalled);
+  const pgReady = externalAdapters.some(
+    (a) => a.name === 'postgresql' && a.configured && a.driverInstalled && (env !== process.env || a.connected),
+  );
+  const redisReady = externalAdapters.some(
+    (a) => a.name === 'redis' && a.configured && a.driverInstalled && (env !== process.env || a.connected),
+  );
 
   const missingRequired: string[] = [];
   const warnings: string[] = [];
@@ -111,7 +116,7 @@ export function validateProductionConfig(
     warnings.push('REDIS_URL is not active; rate limiting and SSE fan-out are single-instance only.');
   }
   if (isProduction && !firebaseAdminConfigured) {
-    warnings.push('Firebase Admin credentials are not configured; server relies on caller-token REST reads.');
+    warnings.push('Firebase Admin credentials are not configured; privileged Firestore Admin writes and token revocation checks cannot run.');
   }
   if (!anyStreaming) {
     warnings.push('No external live broadcast provider (Cloudflare Stream, Mux, or LiveKit) is configured.');

@@ -35,6 +35,21 @@ import type {
   SubscriptionPlan,
 } from './types';
 
+function extractPaymentRefFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const ref =
+      params.get('payment_ref') ||
+      params.get('trxref') ||
+      params.get('reference') ||
+      '';
+    return /^[a-zA-Z0-9_\-]{4,160}$/.test(ref.trim()) ? ref.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 function AppInner() {
   const {
     user,
@@ -51,6 +66,9 @@ function AppInner() {
     logout,
     refreshProfile,
   } = useAuth();
+  const [pendingPaymentRef, setPendingPaymentRef] = useState<string | null>(() =>
+    extractPaymentRefFromUrl(),
+  );
   const [mode, setMode] = useState<'public' | 'portal' | 'cbt'>('public');
   const [portalView, setPortalView] = useState<PortalView>('dashboard');
   const [activeExamId, setActiveExamId] = useState<string>('exam-jamb-math-mock');
@@ -87,17 +105,24 @@ function AppInner() {
   }, [loadCatalog]);
 
   useEffect(() => {
+    if (pendingPaymentRef && user && profile) {
+      setPortalView('subscription');
+      setMode('portal');
+    }
+  }, [pendingPaymentRef, user, profile]);
+
+  useEffect(() => {
     if (redirectSignedIn && user && profile) {
-      setPortalView('dashboard');
+      setPortalView(pendingPaymentRef ? 'subscription' : 'dashboard');
       setMode('portal');
       clearRedirectSignedIn();
     }
-  }, [redirectSignedIn, user, profile, clearRedirectSignedIn]);
+  }, [redirectSignedIn, user, profile, pendingPaymentRef, clearRedirectSignedIn]);
 
   const handleSignIn = async (preferredMethod: 'auto' | 'popup' | 'redirect' = 'auto') => {
     const ok = await signInWithGoogle(preferredMethod);
     if (ok) {
-      setPortalView('dashboard');
+      setPortalView(pendingPaymentRef ? 'subscription' : 'dashboard');
       setMode('portal');
     }
   };
@@ -138,6 +163,8 @@ function AppInner() {
           liveSessions={liveSessions}
           instructors={instructors}
           initialView={portalView}
+          pendingPaymentRef={pendingPaymentRef}
+          onPaymentRefHandled={() => setPendingPaymentRef(null)}
           onStartExam={(examId) => {
             setActiveExamId(examId);
             setMode('cbt');

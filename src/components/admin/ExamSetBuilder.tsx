@@ -230,16 +230,14 @@ export const ExamSetBuilder: React.FC<{
     setPreviewData(null);
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch('/api/admin/questions/preview-paper', {
+      const endpoint = '/api/admin/questions/preview-paper';
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify(payload),
       });
-      if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(err.error || 'Unable to generate paper preview.');
-      }
-      setPreviewData((await res.json()) as PaperPreviewPayload);
+      const { parseApiJsonResponse } = await import('../../lib/apiClient');
+      setPreviewData(await parseApiJsonResponse<PaperPreviewPayload>(res, endpoint));
     } catch (err) {
       setPreviewError(err instanceof Error ? err.message : 'Unable to preview paper.');
     } finally {

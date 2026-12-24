@@ -2,26 +2,63 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {
+  getFirebaseAdminDiagnostics,
+  initializeFirebaseAdminIfConfigured,
+} from './firebaseAdmin.ts';
+import { defaultPostgresAdapter, PostgresStoreAdapter } from './postgresAdapter.ts';
+import { defaultRedisAdapter, RedisSharedAdapter } from './redisAdapter.ts';
+import {
+  assertExternalSharedStoreReady,
   getStoreHealthState,
   inspectExternalAdapters,
   migrateEnvelope,
   recordStoreFailure,
   recordStoreSuccess,
+  registerExternalAdapterProbe,
   STORE_SCHEMA_VERSION,
   StoreConflictError,
+  withNamespaceLock,
   type SharedStoreDiagnostics,
   type VersionedStoreEnvelope,
 } from './sharedStore.ts';
 
 export interface PersistenceInfo extends SharedStoreDiagnostics {
-  mode: 'local_atomic_json' | 'memory_fallback';
+  mode: 'postgresql' | 'local_atomic_json' | 'memory_fallback';
   persistenceDir: string;
+  postgresConnected: boolean;
+  redisConnected: boolean;
   note: string;
 }
 
+export const SHARED_STORE_NAMESPACES = [
+  'exam_results',
+  'exam_sessions',
+  'synced_questions',
+  'live_classroom',
+  'payment_ledger',
+] as const;
+
 const DEFAULT_DIR = path.resolve(process.cwd(), '.local-data');
 const revisionMap = new Map<string, number>();
+const pgCachedPayloads = new Map<string, VersionedStoreEnvelope<unknown>>();
+const pendingPgWrites = new Set<Promise<void>>();
+let activePostgresAdapter: PostgresStoreAdapter = defaultPostgresAdapter;
+let activeRedisAdapter: RedisSharedAdapter = defaultRedisAdapter;
 let writableVerified: boolean | null = null;
+
+// Register live diagnostics probes (no circular module execution at load time)
+registerExternalAdapterProbe('postgresql', () => {
+  const h = activePostgresAdapter.getHealth(process.env);
+  return { connected: h.connected, latencyMs: h.latencyMs, lastError: h.lastError };
+});
+registerExternalAdapterProbe('redis', () => {
+  const h = activeRedisAdapter.getHealth(process.env);
+  return { connected: h.connected, latencyMs: h.latencyMs, lastError: h.lastError };
+});
+registerExternalAdapterProbe('firestore_admin', () => {
+  const d = getFirebaseAdminDiagnostics(process.env);
+  return { connected: d.configured && d.initialized, lastError: d.lastError };
+});
 
 export function getPersistenceDir(): string {
   const custom = process.env.PERSISTENCE_DIR?.trim();
@@ -33,6 +70,16 @@ export function resolveStorePath(filename: string, customEnvVar?: string): strin
   if (envOverride) return path.resolve(envOverride);
   const safeName = path.basename(filename);
   return path.join(getPersistenceDir(), safeName);
+}
+
+function namespaceFromPath(filePath: string): string {
+  return path.basename(filePath, path.extname(filePath));
+}
+
+function isManagedSharedPath(filePath: string): boolean {
+  const resolved = path.resolve(filePath);
+  const dir = getPersistenceDir();
+  return resolved.startsWith(dir + path.sep);
 }
 
 function quarantineCorruptFile(filePath: string): void {
@@ -49,6 +96,15 @@ export function readJsonEnvelope<T>(
   filePath: string,
   migrators?: Record<number, (data: unknown) => unknown>,
 ): VersionedStoreEnvelope<T> | null {
+  const ns = namespaceFromPath(filePath);
+  if (activePostgresAdapter.isConnected() && isManagedSharedPath(filePath)) {
+    const cached = pgCachedPayloads.get(ns);
+    if (cached) {
+      revisionMap.set(filePath, cached.revision);
+      return cached as VersionedStoreEnvelope<T>;
+    }
+  }
+
   try {
     if (!fs.existsSync(filePath)) {
       recordStoreSuccess();
@@ -75,6 +131,23 @@ export function readJsonStore<T>(filePath: string): T | null {
   return envelope ? envelope.data : null;
 }
 
+function enqueuePostgresWrite<T>(namespace: string, data: T): void {
+  if (!activePostgresAdapter.isConnected()) return;
+  const task = withNamespaceLock(`pg:${namespace}`, async () => {
+    try {
+      const env = await activePostgresAdapter.writeEnvelope(namespace, data);
+      pgCachedPayloads.set(namespace, env as VersionedStoreEnvelope<unknown>);
+    } catch (err) {
+      if (!(err instanceof StoreConflictError)) {
+        recordStoreFailure();
+      }
+    }
+  }).finally(() => {
+    pendingPgWrites.delete(task);
+  });
+  pendingPgWrites.add(task);
+}
+
 export function writeJsonStoreAtomic<T>(
   filePath: string,
   data: T,
@@ -83,7 +156,11 @@ export function writeJsonStoreAtomic<T>(
   try {
     const currentRev = revisionMap.get(filePath) ?? 0;
     if (typeof options?.expectedRevision === 'number' && options.expectedRevision !== currentRev) {
-      throw new StoreConflictError(path.basename(filePath), options.expectedRevision, currentRev);
+      throw new StoreConflictError(
+        path.basename(filePath),
+        options.expectedRevision,
+        currentRev,
+      );
     }
 
     const dir = path.dirname(filePath);
@@ -104,6 +181,13 @@ export function writeJsonStoreAtomic<T>(
     revisionMap.set(filePath, nextRev);
     writableVerified = true;
     recordStoreSuccess();
+
+    if (activePostgresAdapter.isConnected() && isManagedSharedPath(filePath)) {
+      const ns = namespaceFromPath(filePath);
+      pgCachedPayloads.set(ns, envelope as VersionedStoreEnvelope<unknown>);
+      enqueuePostgresWrite(ns, data);
+    }
+
     return true;
   } catch (err) {
     if (err instanceof StoreConflictError) {
@@ -121,6 +205,7 @@ export function getStoreRevision(filePath: string): number {
 
 export function removeJsonStore(filePath: string): void {
   revisionMap.delete(filePath);
+  pgCachedPayloads.delete(namespaceFromPath(filePath));
   try {
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
   } catch {
@@ -128,24 +213,126 @@ export function removeJsonStore(filePath: string): void {
   }
 }
 
+export async function flushPendingSharedWrites(): Promise<void> {
+  while (pendingPgWrites.size > 0) {
+    await Promise.all(Array.from(pendingPgWrites));
+  }
+}
+
+/**
+ * Reads fresh namespace data directly from PostgreSQL when connected (cross-instance sync).
+ */
+export async function syncNamespaceFromPostgres<T>(namespace: string): Promise<T | null> {
+  if (!activePostgresAdapter.isConnected()) return null;
+  const env = await activePostgresAdapter.readEnvelope<T>(namespace);
+  if (!env) return null;
+  pgCachedPayloads.set(namespace, env as VersionedStoreEnvelope<unknown>);
+  return env.data;
+}
+
+/**
+ * Initializes external PostgreSQL, Redis, and Firebase Admin infrastructure on server boot.
+ * Migrates any existing .local-data/*.json files non-destructively into PostgreSQL when active.
+ * Fails closed if STRICT_PRODUCTION_CONFIG=true and required services cannot connect.
+ */
+export async function bootstrapSharedInfrastructure(
+  env: NodeJS.ProcessEnv = process.env,
+  options?: {
+    postgresAdapter?: PostgresStoreAdapter;
+    redisAdapter?: RedisSharedAdapter;
+  },
+): Promise<PersistenceInfo> {
+  if (options?.postgresAdapter) activePostgresAdapter = options.postgresAdapter;
+  if (options?.redisAdapter) activeRedisAdapter = options.redisAdapter;
+
+  // 1. PostgreSQL Durable Persistence
+  if (env.DATABASE_URL?.trim() || options?.postgresAdapter) {
+    const pgOk = await activePostgresAdapter.connectAndInitialize(env);
+    if (pgOk) {
+      await activePostgresAdapter.migrateLocalJsonDirectory(
+        getPersistenceDir(),
+        Array.from(SHARED_STORE_NAMESPACES),
+      );
+      for (const ns of SHARED_STORE_NAMESPACES) {
+        const envelope = await activePostgresAdapter.readEnvelope(ns);
+        if (envelope) {
+          pgCachedPayloads.set(ns, envelope);
+          const localMirror = resolveStorePath(`${ns}.json`);
+          revisionMap.set(localMirror, envelope.revision);
+        }
+      }
+    }
+  }
+
+  // 2. Redis Shared Rate Limiting & Live Classroom Coordination
+  if (env.REDIS_URL?.trim() || options?.redisAdapter) {
+    await activeRedisAdapter.connect(env);
+  }
+
+  // 3. Firebase Admin SDK
+  initializeFirebaseAdminIfConfigured(env);
+
+  // 4. Strict fail-closed enforcement
+  if (env.STRICT_PRODUCTION_CONFIG === 'true') {
+    assertExternalSharedStoreReady('postgresql', env);
+    assertExternalSharedStoreReady('redis', env);
+    assertExternalSharedStoreReady('firestore_admin', env);
+  }
+
+  return getPersistenceStatus();
+}
+
+export function getActivePostgresAdapter(): PostgresStoreAdapter {
+  return activePostgresAdapter;
+}
+
+export function getActiveRedisAdapter(): RedisSharedAdapter {
+  return activeRedisAdapter;
+}
+
+export function resetSharedAdaptersForTests(): void {
+  activePostgresAdapter = defaultPostgresAdapter;
+  activeRedisAdapter = defaultRedisAdapter;
+  pgCachedPayloads.clear();
+  pendingPgWrites.clear();
+}
+
 export function getPersistenceStatus(): PersistenceInfo {
   const health = getStoreHealthState();
-  const mode = writableVerified === false ? 'memory_fallback' : 'local_atomic_json';
-  const externalAdapters = inspectExternalAdapters();
+  const pgConnected = activePostgresAdapter.isConnected();
+  const redisConnected = activeRedisAdapter.isConnected();
+  const multiInstanceReady = pgConnected && redisConnected;
+  const mode: PersistenceInfo['mode'] = pgConnected
+    ? 'postgresql'
+    : writableVerified === false
+      ? 'memory_fallback'
+      : 'local_atomic_json';
+
+  const externalAdapters = inspectExternalAdapters(process.env);
+  const blockers = externalAdapters
+    .map((a) => (a.connected ? null : `${a.name}: ${a.blocker}`))
+    .filter((b): b is string => Boolean(b));
+
   return {
     mode,
     adapter: mode,
     schemaVersion: STORE_SCHEMA_VERSION,
     persistenceDir: path.basename(getPersistenceDir()),
-    multiInstanceReady: false,
+    postgresConnected: pgConnected,
+    redisConnected,
+    multiInstanceReady,
     outageActive: health.outageActive,
     lastErrorAt: health.lastErrorAt,
     lastRecoveredAt: health.lastRecoveredAt,
     consecutiveFailures: health.consecutiveFailures,
     externalAdapters,
-    blocker:
-      'Shared multi-instance storage (PostgreSQL/Redis/Firestore Admin SDK) is not configured or connected in this environment. Atomic versioned JSON files provide single-instance restart recovery only.',
-    note:
-      'Versioned envelope (v2) with non-destructive v1 migration, optimistic revision checking, corrupt-file quarantine, and outage recovery circuit-breaker active on single-instance storage.',
+    blocker: multiInstanceReady
+      ? null
+      : blockers.length > 0
+        ? blockers.join(' | ')
+        : 'Shared multi-instance storage (PostgreSQL + Redis) is not connected; running single-instance fallback.',
+    note: multiInstanceReady
+      ? 'PostgreSQL durable store + Redis distributed rate limiter and live pub/sub connected and verified.'
+      : 'Versioned envelope (v2) with non-destructive v1 migration, optimistic revision checking, corrupt-file quarantine, and outage recovery circuit-breaker active on single-instance storage.',
   };
 }
