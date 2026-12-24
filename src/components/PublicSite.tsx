@@ -22,6 +22,7 @@ import type {
   SubscriptionPlan,
 } from '../types';
 import { BrandMark } from './BrandMark';
+import type { AuthDiagnosticState } from './AuthContext';
 import { PWAInstallButton } from './PWAControls';
 
 interface PublicSiteProps {
@@ -31,10 +32,13 @@ interface PublicSiteProps {
   instructors: InstructorProfile[];
   liveSessions: LiveSession[];
   isSignedIn: boolean;
-  onSignIn: () => void;
+  isSigningIn?: boolean;
+  onSignIn: (method?: 'auto' | 'popup' | 'redirect') => void;
   onOpenPortal: (view?: string) => void;
   onTryCBT: (examId: string) => void;
   authError?: string | null;
+  authDiagnostic?: AuthDiagnosticState | null;
+  onClearAuthError?: () => void;
 }
 
 export const CourseMedia: React.FC<{ course: Course; className?: string }> = ({ course, className = 'aspect-[4/3]' }) => {
@@ -134,10 +138,13 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
   instructors,
   liveSessions,
   isSignedIn,
+  isSigningIn = false,
   onSignIn,
   onOpenPortal,
   onTryCBT,
   authError,
+  authDiagnostic,
+  onClearAuthError,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
@@ -183,10 +190,11 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
           <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
-              onClick={() => (isSignedIn ? onOpenPortal('dashboard') : onSignIn())}
-              className="ve-btn-gold rounded-full px-5 py-2 text-[13px] font-semibold tracking-[0.01em] whitespace-nowrap shrink-0 cursor-pointer"
+              disabled={!isSignedIn && isSigningIn}
+              onClick={() => (isSignedIn ? onOpenPortal('dashboard') : onSignIn('auto'))}
+              className="ve-btn-gold rounded-full px-5 py-2 text-[13px] font-semibold tracking-[0.01em] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
             >
-              {isSignedIn ? 'Open Portal' : 'Sign In'}
+              {isSignedIn ? 'Open Portal' : isSigningIn ? 'Signing In...' : 'Sign In'}
             </button>
             <button
               type="button"
@@ -220,8 +228,53 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
       <main id="top">
         {authError && (
           <div className="mx-auto max-w-[1280px] px-5 pt-5 sm:px-8">
-            <div className="rounded-xl border border-[#B83A3A]/40 bg-[#B83A3A]/10 px-4 py-3 text-sm text-[#F5C6C6]">
-              {authError}
+            <div
+              role="alert"
+              className="flex flex-col gap-3 rounded-xl border border-[#B83A3A]/45 bg-[#1B1010] px-4 py-3.5 text-sm text-[#F5C6C6] sm:flex-row sm:items-center sm:justify-between"
+            >
+              <span>{authError}</span>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {authDiagnostic?.offerPopupFallback && (
+                  <button
+                    type="button"
+                    disabled={isSigningIn}
+                    onClick={() => onSignIn('popup')}
+                    className="rounded-full border border-[#C5A15D]/50 bg-[#C5A15D]/15 px-3.5 py-1.5 text-xs font-semibold text-[#E2C98E] hover:bg-[#C5A15D]/25 cursor-pointer disabled:opacity-60"
+                  >
+                    Try Popup Sign-In
+                  </button>
+                )}
+                {authDiagnostic?.offerRedirectFallback && (
+                  <button
+                    type="button"
+                    disabled={isSigningIn}
+                    onClick={() => onSignIn('redirect')}
+                    className="rounded-full border border-[#C5A15D]/50 bg-[#C5A15D]/15 px-3.5 py-1.5 text-xs font-semibold text-[#E2C98E] hover:bg-[#C5A15D]/25 cursor-pointer disabled:opacity-60"
+                  >
+                    Continue with Redirect
+                  </button>
+                )}
+                {authDiagnostic?.canRetry && (
+                  <button
+                    type="button"
+                    disabled={isSigningIn}
+                    onClick={() => onSignIn('auto')}
+                    className="rounded-full border border-white/15 px-3.5 py-1.5 text-xs font-medium text-[#F5F2EA] hover:border-[#C5A15D]/40 cursor-pointer disabled:opacity-60"
+                  >
+                    Retry
+                  </button>
+                )}
+                {onClearAuthError && (
+                  <button
+                    type="button"
+                    onClick={onClearAuthError}
+                    aria-label="Dismiss authentication message"
+                    className="rounded-full p-1 text-[#A6A198] hover:text-[#F5F2EA] cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -244,10 +297,11 @@ export const PublicSite: React.FC<PublicSiteProps> = ({
                 <div className="mt-9 flex flex-wrap items-center gap-3.5">
                   <button
                     type="button"
-                    onClick={() => (isSignedIn ? onOpenPortal('dashboard') : onSignIn())}
-                    className="ve-btn-gold inline-flex items-center gap-2 rounded-full px-7 py-3.5 text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                    disabled={!isSignedIn && isSigningIn}
+                    onClick={() => (isSignedIn ? onOpenPortal('dashboard') : onSignIn('auto'))}
+                    className="ve-btn-gold inline-flex items-center gap-2 rounded-full px-7 py-3.5 text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
                   >
-                    {isSignedIn ? 'Open Student Portal' : 'Start Free with Google'}
+                    {isSignedIn ? 'Open Student Portal' : isSigningIn ? 'Connecting to Google...' : 'Start Free with Google'}
                     <ArrowRight className="h-4 w-4" />
                   </button>
                   <button

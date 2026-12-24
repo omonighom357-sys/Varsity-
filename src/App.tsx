@@ -36,7 +36,21 @@ import type {
 } from './types';
 
 function AppInner() {
-  const { user, profile, authReady, isAdmin, authError, signInWithGoogle, logout, refreshProfile } = useAuth();
+  const {
+    user,
+    profile,
+    authReady,
+    isAdmin,
+    isSigningIn,
+    authError,
+    authDiagnostic,
+    redirectSignedIn,
+    clearRedirectSignedIn,
+    clearAuthError,
+    signInWithGoogle,
+    logout,
+    refreshProfile,
+  } = useAuth();
   const [mode, setMode] = useState<'public' | 'portal' | 'cbt'>('public');
   const [portalView, setPortalView] = useState<PortalView>('dashboard');
   const [activeExamId, setActiveExamId] = useState<string>('exam-jamb-math-mock');
@@ -72,8 +86,16 @@ function AppInner() {
     void loadCatalog();
   }, [loadCatalog]);
 
-  const handleSignIn = async () => {
-    const ok = await signInWithGoogle();
+  useEffect(() => {
+    if (redirectSignedIn && user && profile) {
+      setPortalView('dashboard');
+      setMode('portal');
+      clearRedirectSignedIn();
+    }
+  }, [redirectSignedIn, user, profile, clearRedirectSignedIn]);
+
+  const handleSignIn = async (preferredMethod: 'auto' | 'popup' | 'redirect' = 'auto') => {
+    const ok = await signInWithGoogle(preferredMethod);
     if (ok) {
       setPortalView('dashboard');
       setMode('portal');
@@ -142,7 +164,8 @@ function AppInner() {
         instructors={instructors}
         liveSessions={liveSessions}
         isSignedIn={Boolean(user && profile)}
-        onSignIn={() => void handleSignIn()}
+        isSigningIn={isSigningIn}
+        onSignIn={(method) => void handleSignIn(method)}
         onOpenPortal={(targetView) => {
           if (targetView) setPortalView(targetView as PortalView);
           setMode('portal');
@@ -152,6 +175,8 @@ function AppInner() {
           setMode('cbt');
         }}
         authError={authError}
+        authDiagnostic={authDiagnostic}
+        onClearAuthError={clearAuthError}
       />
       <OfflineIndicator />
     </>
